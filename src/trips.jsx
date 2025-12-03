@@ -2,60 +2,50 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { analyzeDestination } from './risk';
 import RiskModal from './components/RiskModal';
+import Sidebar from './components/Sidebar';
+import { useAuth } from './hooks/useAuth';
+import { PERMISSIONS } from './utils/rolePermissions';
+import { db } from './db/database';
 
 const TRIPS_KEY = 'td_trips_v1';
+const TEMPLATES_KEY = 'td_trip_templates';
 const STATUSES = ['pending', 'approved', 'rejected', 'active', 'completed'];
+
+const DEFAULT_TEMPLATES = [
+  { id: 'london', name: 'London Business', destination: 'London, UK', purpose: 'Business meeting', costEstimate: 2500, riskLevel: 'Low' },
+  { id: 'nyc', name: 'New York Conference', destination: 'New York, NY', purpose: 'Conference attendance', costEstimate: 3200, riskLevel: 'Low' },
+  { id: 'tokyo', name: 'Tokyo Client Visit', destination: 'Tokyo, Japan', purpose: 'Client meeting', costEstimate: 4500, riskLevel: 'Medium' }
+];
 
 function generateId(){
   return `trip_${Date.now()}_${Math.floor(Math.random()*9000+1000)}`;
 }
 
 function defaultTrips(){
-  return [
-    {
-      id: generateId(),
-      requester: 'Alice Johnson',
-      requesterEmail: 'alice.johnson@example.com',
-      department: 'Sales',
-      destination: 'London, UK',
-      start: '2025-10-20',
-      end: '2025-10-24',
-      purpose: 'Client meeting',
-      costEstimate: 2800,
-      riskLevel: 'Medium',
-      status: 'pending',
-      attachments: [],
-      timeline: [{ts: new Date().toISOString(), status: 'requested', user: 'Alice Johnson'}],
-      comments: [],
-    },
-    {
-      id: generateId(),
-      requester: 'Bob Smith',
-      requesterEmail: 'bob.smith@example.com',
-      department: 'Engineering',
-      destination: 'San Francisco, USA',
-      start: '2025-11-02',
-      end: '2025-11-06',
-      purpose: 'Conference',
-      costEstimate: 4200,
-      riskLevel: 'Low',
-      status: 'approved',
-      attachments: [],
-      timeline: [{ts: new Date().toISOString(), status: 'requested', user: 'Bob Smith'},{ts: new Date().toISOString(), status: 'approved', user: 'Manager'}],
-      comments: [{by: 'Manager', ts: new Date().toISOString(), text: 'Approved for conference.'}],
-    }
-  ];
+  return [];
 }
 
 function readLS(key, fallback){ try{ const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; }catch{ return fallback; } }
 
 export default function Trips(){
   const navigate = useNavigate();
+  const { role, checkPermission } = useAuth();
   const [uiCollapsed, setUiCollapsed] = useState({});
-  const [trips, setTrips] = useState(()=>{
-    try{ const raw = localStorage.getItem(TRIPS_KEY); if(raw) return JSON.parse(raw); }catch(e){}
-    return defaultTrips();
-  });
+  const [trips, setTrips] = useState([]);
+
+  // Load trips from API
+  useEffect(() => {
+    loadTrips();
+  }, []);
+
+  async function loadTrips() {
+    try {
+      const data = await db.getAll('trips');
+      setTrips(data);
+    } catch (error) {
+      console.error('Failed to load trips:', error);
+    }
+  }
 
   const [currentRole, setCurrentRole] = useState(() => {
     try{ return localStorage.getItem('currentRole') || 'employee'; }catch{return 'employee'}
@@ -90,10 +80,21 @@ export default function Trips(){
   const [pendingTripPayload, setPendingTripPayload] = useState(null);
   const [pendingAnalysis, setPendingAnalysis] = useState(null);
   const [showRiskModal, setShowRiskModal] = useState(false);
+  const [templates, setTemplates] = useState(() => readLS(TEMPLATES_KEY, DEFAULT_TEMPLATES));
+  const [selectedTemplate, setSelectedTemplate] = useState('');
+  const [bulkSelected, setBulkSelected] = useState(new Set());
+  const [viewMode, setViewMode] = useState('list'); // 'list' | 'calendar'
+  const [compareTrips, setCompareTrips] = useState([]);
+  const [showComparison, setShowComparison] = useState(false);
 
-  useEffect(()=>{
-    try{ localStorage.setItem(TRIPS_KEY, JSON.stringify(trips)); }catch(e){}
-  }, [trips]);
+  async function saveTrip(trip) {
+    try {
+      await db.add('trips', trip);
+      loadTrips();
+    } catch (error) {
+      console.error('Failed to save trip:', error);
+    }
+  }
 
   // derived list
   const visible = trips.filter(t => {
@@ -166,7 +167,7 @@ export default function Trips(){
     }catch(e){ }
 
     // safe to add
-    setTrips(t => [trip, ...t]);
+    await saveTrip(trip);
     setShowForm(false);
     setSelected(trip);
   }
@@ -197,8 +198,13 @@ export default function Trips(){
 
   function cancelPendingTrip(){ setPendingTripPayload(null); setPendingAnalysis(null); setShowRiskModal(false); }
 
-  function updateTrip(id, patch){
-    setTrips(t => t.map(x => x.id === id ? ({...x, ...patch}) : x));
+  async function updateTrip(id, patch){
+    const trip = trips.find(x => x.id === id);
+    if (trip) {
+      const updated = {...trip, ...patch};
+      await db.update('trips', updated);
+      loadTrips();
+    }
   }
 
   function pushTimeline(id, status, user){
@@ -217,26 +223,26 @@ export default function Trips(){
     setTrips(t => t.map(x => x.id === id ? ({...x, comments: [{by, ts: new Date().toISOString(), text}, ...(x.comments||[])]}) : x));
   }
 
-  function handleApprove(id, by='Approver', comment=''){
+  async function handleApprove(id, by='Approver', comment=''){
     // role-based check moved into UI handlers; function still executes approve
-    updateTrip(id, { status: 'approved' });
+    await updateTrip(id, { status: 'approved' });
     pushTimeline(id, 'approved', by);
     if(comment) addComment(id, by, comment);
   }
 
-  function handleReject(id, by='Approver', comment=''){
-    updateTrip(id, { status: 'rejected' });
+  async function handleReject(id, by='Approver', comment=''){
+    await updateTrip(id, { status: 'rejected' });
     pushTimeline(id, 'rejected', by);
     if(comment) addComment(id, by, comment);
   }
 
-  function handleStart(id){
-    updateTrip(id, { status: 'active' });
+  async function handleStart(id){
+    await updateTrip(id, { status: 'active' });
     pushTimeline(id, 'active', 'System');
   }
 
-  function handleComplete(id){
-    updateTrip(id, { status: 'completed' });
+  async function handleComplete(id){
+    await updateTrip(id, { status: 'completed' });
     pushTimeline(id, 'completed', 'System');
   }
 
@@ -252,13 +258,76 @@ export default function Trips(){
     if(selected && selected.id === id) setSelected(null);
   }
 
+  // Bulk operations
+  async function handleBulkApprove(){
+    if(bulkSelected.size === 0) return;
+    await Promise.all([...bulkSelected].map(id => handleApprove(id, 'Bulk Approver', 'Bulk approved')));
+    setBulkSelected(new Set());
+    alert(`Approved ${bulkSelected.size} trips`);
+  }
+
+  async function handleBulkReject(){
+    if(bulkSelected.size === 0) return;
+    const reason = prompt('Reason for bulk rejection:');
+    if(reason) {
+      await Promise.all([...bulkSelected].map(id => handleReject(id, 'Bulk Approver', reason)));
+      setBulkSelected(new Set());
+      alert(`Rejected ${bulkSelected.size} trips`);
+    }
+  }
+
+  // Automated reminders
+  function sendReminders(){
+    const pendingTrips = trips.filter(t => t.status === 'pending');
+    pendingTrips.forEach(trip => {
+      sendNotification(trip.id, 'managers@example.com', `Reminder: Trip approval needed`, `Trip to ${trip.destination} by ${trip.requester} is still pending approval.`);
+    });
+    alert(`Sent ${pendingTrips.length} reminder notifications`);
+  }
+
+  // Trip comparison
+  function addToComparison(trip){
+    if(compareTrips.length < 3 && !compareTrips.find(t => t.id === trip.id)){
+      setCompareTrips(prev => [...prev, trip]);
+    }
+  }
+
+  // Calendar view helpers
+  function getCalendarData(){
+    const events = trips.map(trip => ({
+      id: trip.id,
+      title: `${trip.requester} - ${trip.destination}`,
+      start: trip.start,
+      end: trip.end,
+      status: trip.status,
+      cost: trip.costEstimate
+    }));
+    return events;
+  }
+
   // small form
   function NewTripForm({ onCreate }){
     const [form, setForm] = useState({ requester: '', department: '', destination: '', start: '', end: '', purpose: '', costEstimate: '', riskLevel: 'Low' });
 
+    function applyTemplate(templateId){
+      const template = templates.find(t => t.id === templateId);
+      if(template){
+        setForm(prev => ({ ...prev, ...template, requester: prev.requester, department: prev.department }));
+      }
+    }
+
     return (
   <div className="elevated p-4">
         <h3 className="font-semibold mb-2">New trip request</h3>
+        
+        <div className="mb-3">
+          <label className="text-xs">Use Template:</label>
+          <select className="w-full border p-2 mt-1" value={selectedTemplate} onChange={(e) => { setSelectedTemplate(e.target.value); applyTemplate(e.target.value); }}>
+            <option value="">Select template...</option>
+            {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </div>
+        
         <div className="grid grid-cols-2 gap-2">
           <input placeholder="Requester" className="border p-2" value={form.requester} onChange={(e)=> setForm({...form, requester: e.target.value})} />
           <input placeholder="Department" className="border p-2" value={form.department} onChange={(e)=> setForm({...form, department: e.target.value})} />
@@ -376,30 +445,31 @@ export default function Trips(){
 
                   { trip.status === 'pending' && (
                     <>
-                      <button type="button" onClick={()=> {
-                        // role check
-                        if(!(currentRole === 'manager' || currentRole === 'finance')){ alert('Only managers or finance can approve requests.'); return; }
-                        handleApprove(trip.id, approverName || currentUser?.name || 'Approver', comment);
-                        if(notify && trip.requesterEmail){ sendNotification(trip.id, trip.requesterEmail, `Your trip request to ${trip.destination} is approved`, `Hi ${trip.requester},\n\nYour trip to ${trip.destination} (${trip.start} → ${trip.end}) has been approved.\n\nComments: ${comment || '-'}\n\nRegards`); }
-                        setComment('');
-                      }} className="px-3 py-2 bg-green-600 text-white rounded">Approve</button>
+                      {checkPermission(PERMISSIONS.APPROVE_TRIP) && (
+                        <button type="button" onClick={()=> {
+                          handleApprove(trip.id, approverName || 'Approver', comment);
+                          if(notify && trip.requesterEmail){ sendNotification(trip.id, trip.requesterEmail, `Your trip request to ${trip.destination} is approved`, `Hi ${trip.requester},\\n\\nYour trip to ${trip.destination} (${trip.start} → ${trip.end}) has been approved.\\n\\nComments: ${comment || '-'}\\n\\nRegards`); }
+                          setComment('');
+                        }} className="px-3 py-2 bg-green-600 text-white rounded">Approve</button>
+                      )}
 
-                      <button type="button" onClick={()=> {
-                        if(!(currentRole === 'manager' || currentRole === 'finance')){ alert('Only managers or finance can reject requests.'); return; }
-                        const reason = comment || prompt('Reason for rejection');
-                        if(reason!==null) {
-                          handleReject(trip.id, approverName || currentUser?.name || 'Approver', reason);
-                          if(notify && trip.requesterEmail){ sendNotification(trip.id, trip.requesterEmail, `Your trip request to ${trip.destination} was rejected`, `Hi ${trip.requester},\n\nYour trip to ${trip.destination} (${trip.start} → ${trip.end}) has been rejected.\n\nReason: ${reason}\n\nRegards`); }
-                        }
-                        setComment('');
-                      }} className="px-3 py-2 bg-red-50 text-red-600 rounded border">Reject</button>
+                      {checkPermission(PERMISSIONS.REJECT_TRIP) && (
+                        <button type="button" onClick={()=> {
+                          const reason = comment || prompt('Reason for rejection');
+                          if(reason!==null) {
+                            handleReject(trip.id, approverName || 'Approver', reason);
+                            if(notify && trip.requesterEmail){ sendNotification(trip.id, trip.requesterEmail, `Your trip request to ${trip.destination} was rejected`, `Hi ${trip.requester},\\n\\nYour trip to ${trip.destination} (${trip.start} → ${trip.end}) has been rejected.\\n\\nReason: ${reason}\\n\\nRegards`); }
+                          }
+                          setComment('');
+                        }} className="px-3 py-2 bg-red-50 text-red-600 rounded border">Reject</button>
+                      )}
                     </>
                   )}
 
                   { trip.status === 'approved' && (
                     <>
                       <button type="button" onClick={()=> handleStart(trip.id)} className="px-3 py-2 bg-indigo-600 text-white rounded">Mark Active</button>
-                      <button type="button" onClick={()=> { if(!(currentRole === 'manager' || currentRole === 'finance')){ alert('Only managers or finance can reject requests.'); return; } handleReject(trip.id, approverName || currentUser?.name || 'Approver', comment || 'Withdrawn by approver'); if(notify && trip.requesterEmail){ sendNotification(trip.id, trip.requesterEmail, `Your trip request to ${trip.destination} was rejected`, `Hi ${trip.requester},\n\nYour trip to ${trip.destination} (${trip.start} → ${trip.end}) has been rejected.\n\nReason: ${comment || '-'}\n\nRegards`); } setComment(''); }} className="px-3 py-2 bg-red-50 text-red-600 rounded border">Reject</button>
+                      <button type="button" onClick={()=> { if(!(currentRole === 'manager' || currentRole === 'finance')){ alert('Only managers or finance can reject requests.'); return; } handleReject(trip.id, approverName || currentUser?.name || 'Approver', comment || 'Withdrawn by approver'); if(notify && trip.requesterEmail){ sendNotification(trip.id, trip.requesterEmail, `Your trip request to ${trip.destination} was rejected`, `Hi ${trip.requester},\\n\\nYour trip to ${trip.destination} (${trip.start} → ${trip.end}) has been rejected.\\n\\nReason: ${comment || '-'}\\n\\nRegards`); } setComment(''); }} className="px-3 py-2 bg-red-50 text-red-600 rounded border">Reject</button>
                     </>
                   )}
 
@@ -419,24 +489,89 @@ export default function Trips(){
   }
 
   return (
-    <div className="min-h-screen p-8">
-      <div className="max-w-7xl mx-auto">
-          <div className="card-header mb-4">
-          <div className="card-title">
-            <h1 className="text-2xl font-semibold">Trips management</h1>
-            <div className="card-subtitle">View, approve, and monitor employee trips</div>
-          </div>
-          <div className="card-actions">
-            <button type="button" onClick={()=> setShowForm(s => !s)} className="px-3 py-2 bg-purple-700 text-white rounded">New trip</button>
-            <button type="button" onClick={()=> { localStorage.removeItem(TRIPS_KEY); setTrips(defaultTrips()); }} className="px-3 py-2 elevated">Reset demo</button>
-            <button className="card-collapse" aria-expanded={uiCollapsed.list ? 'true' : 'false'} onClick={() => setUiCollapsed(s => ({ ...s, list: !s.list }))}>{uiCollapsed.list ? 'Expand' : 'Collapse'}</button>
-            <button type="button" onClick={() => navigate(-1)} className="back-btn px-2 py-1 elevated">← Back</button>
-          </div>
-        </div>
+    <div className="min-h-screen app-root p-8 font-sans" style={{background: 'var(--bg)', color: 'var(--card-text)'}}>
+      <div className="flex gap-6 max-w-[1400px] mx-auto">
+        <Sidebar />
+        <main className={`dashboard-main flex-1 animate-slide-in`}>
+          <div className="max-w-[1160px] mx-auto elevated p-6 shadow-lg animate-fade-in">
+            <header className="mb-8 relative overflow-hidden rounded-3xl">
+              <div className="absolute inset-0 bg-gradient-to-r from-orange-600/10 via-amber-600/10 to-yellow-600/10" />
+              <div className="relative p-8 flex items-center justify-between">
+                <div className="space-y-3">
+                  <h1 className="text-5xl font-bold bg-gradient-to-r from-orange-600 via-amber-600 to-yellow-600 bg-clip-text text-transparent">
+                    Trip Management
+                  </h1>
+                  <p className="text-lg text-gray-600 dark:text-gray-300">Streamlined travel planning & approval workflows</p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2 bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-2xl p-2 border border-gray-200/50 dark:border-gray-700/50">
+                      {checkPermission(PERMISSIONS.CREATE_TRIP) && (
+                      <button type="button" onClick={()=> setShowForm(s => !s)} className="px-4 py-2 bg-gradient-to-r from-purple-500 to-indigo-500 text-white rounded-xl hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                        ➕ New Trip
+                      </button>
+                    )}
+                    <button type="button" onClick={() => setViewMode(viewMode === 'list' ? 'calendar' : 'list')} className="px-4 py-2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-xl hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                      {viewMode === 'list' ? '📅 Calendar' : '📋 List'}
+                    </button>
+                    <button type="button" onClick={() => navigate(-1)} className="px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl hover:bg-gray-200 dark:hover:bg-gray-600 transition-all duration-300 text-sm font-medium">
+                      ← Back
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </header>
 
-  { showForm && <NewTripForm onCreate={addTrip} /> }
+            { showForm && <NewTripForm onCreate={addTrip} /> }
 
-          <div className="mt-4 elevated p-4">
+            <div className="bg-gradient-to-br from-orange-50 to-amber-50 dark:from-orange-900/20 dark:to-amber-900/20 rounded-2xl p-6 backdrop-blur-sm border border-orange-200/50 dark:border-orange-700/50">
+              <div className="flex items-center gap-3 mb-6">
+                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center text-white text-xl">
+                  ✈️
+                </div>
+                <h2 className="text-2xl font-bold bg-gradient-to-r from-orange-600 to-amber-600 bg-clip-text text-transparent">Trip Management</h2>
+              </div>
+              
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="text-2xl">📅</span>
+                    <h3 className="font-semibold">Trip Planning</h3>
+                  </div>
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Create and manage travel requests with approval workflows</p>
+                  {checkPermission(PERMISSIONS.CREATE_TRIP) && (
+                    <button type="button" onClick={()=> setShowForm(s => !s)} className="w-full px-4 py-2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                      New Trip Request
+                    </button>
+                  )}
+                </div>
+
+                <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="text-2xl">📈</span>
+                    <h3 className="font-semibold">Trip Analytics</h3>
+                  </div>
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">View trip statistics and performance metrics</p>
+                  <button type="button" onClick={() => setViewMode(viewMode === 'list' ? 'calendar' : 'list')} className="w-full px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                    {viewMode === 'list' ? 'Calendar View' : 'List View'}
+                  </button>
+                </div>
+
+                <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="text-2xl">📊</span>
+                    <h3 className="font-semibold">Trip Reports</h3>
+                  </div>
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Generate comprehensive trip reports and summaries</p>
+                  {checkPermission(PERMISSIONS.BULK_APPROVE_TRIPS) && (
+                    <button type="button" onClick={sendReminders} className="w-full px-4 py-2 bg-gradient-to-r from-purple-500 to-pink-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                      Send Reminders
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+        <div className="mt-4 elevated p-4">
           <div className="flex gap-2 items-center sticky-card">
             <select className="border p-2 text-sm" value={filter.status} onChange={(e)=> setFilter(f => ({...f, status: e.target.value}))}>
               <option value="all">All statuses</option>
@@ -446,42 +581,58 @@ export default function Trips(){
             <input placeholder="Destination" className="border p-2 text-sm" value={filter.destination} onChange={(e)=> setFilter(f=>({...f, destination: e.target.value}))} />
             <input placeholder="Requester" className="border p-2 text-sm" value={filter.requester} onChange={(e)=> setFilter(f=>({...f, requester: e.target.value}))} />
 
+            {bulkSelected.size > 0 && checkPermission(PERMISSIONS.BULK_APPROVE_TRIPS) && (
+              <div className="flex gap-2">
+                <button onClick={handleBulkApprove} className="px-3 py-1 bg-green-600 text-white rounded text-sm">Approve ({bulkSelected.size})</button>
+                <button onClick={handleBulkReject} className="px-3 py-1 bg-red-600 text-white rounded text-sm">Reject ({bulkSelected.size})</button>
+                <button onClick={() => setBulkSelected(new Set())} className="px-3 py-1 border rounded text-sm">Clear</button>
+              </div>
+            )}
             <div className="ml-auto text-sm text-gray-500">Showing {visible.length} of {trips.length}</div>
           </div>
 
-            <div className={uiCollapsed.list ? 'card-body-collapsed' : 'mt-3 grid grid-cols-12 gap-3'}>
-            <div className="col-span-8">
-              <ul className="space-y-2">
-                {visible.map(t => (
-                  <li key={t.id} className="p-3 elevated flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-purple-100 text-purple-800 flex items-center justify-center">{t.requester ? t.requester.charAt(0) : 'U'}</div>
-                      <div>
-                        <div className="font-medium">{t.requester} <span className="text-xs text-gray-400">— {t.department}</span></div>
-                        <div className="text-sm text-gray-500">{t.destination} • {t.start} → {t.end} • ${t.costEstimate}</div>
-                        {t.riskLevel && (
-                          <div className="text-xs mt-1">
-                            <span className={`px-2 py-0.5 rounded text-xs ${t.riskLevel==='High'?'bg-red-100 text-red-700':t.riskLevel==='Medium'?'bg-yellow-100 text-yellow-700':'bg-green-100 text-green-700'}`}>Risk: {t.riskLevel}</span>
-                          </div>
-                        )}
+          <div className={uiCollapsed.list ? 'card-body-collapsed' : 'mt-3 flex gap-3'}>
+            <div className="flex-1">
+              {viewMode === 'list' ? (
+                <ul className="space-y-2">
+                  {visible.map(t => (
+                    <li key={t.id} className="p-3 elevated flex items-center justify-between">
+                      <div className="flex items-center gap-3">
+                        <input type="checkbox" checked={bulkSelected.has(t.id)} onChange={(e) => {
+                          const newSelected = new Set(bulkSelected);
+                          if(e.target.checked) newSelected.add(t.id);
+                          else newSelected.delete(t.id);
+                          setBulkSelected(newSelected);
+                        }} />
+                        <div className="w-10 h-10 rounded-full bg-purple-100 text-purple-800 flex items-center justify-center">{t.requester ? t.requester.charAt(0) : 'U'}</div>
+                        <div>
+                          <div className="font-medium">{t.requester} <span className="text-xs text-gray-400">— {t.department}</span></div>
+                          <div className="text-sm text-gray-500">{t.destination} • {t.start} → {t.end} • ${t.costEstimate}</div>
+                          {t.riskLevel && (
+                            <div className="text-xs mt-1">
+                              <span className={`px-2 py-0.5 rounded text-xs ${t.riskLevel==='High'?'bg-red-100 text-red-700':t.riskLevel==='Medium'?'bg-yellow-100 text-yellow-700':'bg-green-100 text-green-700'}`}>Risk: {t.riskLevel}</span>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex items-center gap-2">
-                      <div className={`px-2 py-1 rounded text-xs ${t.status==='pending'?'bg-yellow-100 text-yellow-800':t.status==='approved'?'bg-green-100 text-green-800':t.status==='rejected'?'bg-red-100 text-red-800':t.status==='active'?'bg-indigo-100 text-indigo-800':'bg-slate-100 text-slate-700'}`}>{t.status}</div>
-
-                      <button type="button" onClick={()=> { setSelected(t); }} className="px-3 py-1 elevated text-sm">Details</button>
-                    </div>
-                  </li>
-                ))}
-
-                { visible.length === 0 && (
-                  <li className="p-3 border rounded text-sm text-gray-500">No trip requests found</li>
-                ) }
-              </ul>
+                      <div className="flex items-center gap-2">
+                        <div className={`px-2 py-1 rounded text-xs ${t.status==='pending'?'bg-yellow-100 text-yellow-800':t.status==='approved'?'bg-green-100 text-green-800':t.status==='rejected'?'bg-red-100 text-red-800':t.status==='active'?'bg-indigo-100 text-indigo-800':'bg-slate-100 text-slate-700'}`}>{t.status}</div>
+                        <button type="button" onClick={() => addToComparison(t)} className="px-2 py-1 elevated text-xs">Compare</button>
+                        <button type="button" onClick={()=> { setSelected(t); }} className="px-3 py-1 elevated text-sm">Details</button>
+                      </div>
+                    </li>
+                  ))}
+                  { visible.length === 0 && (
+                    <li className="p-3 border rounded text-sm text-gray-500">No trip requests found</li>
+                  ) }
+                </ul>
+              ) : (
+                <CalendarView events={getCalendarData()} onEventClick={(eventId) => setSelected(trips.find(t => t.id === eventId))} />
+              )}
             </div>
 
-            <div className="col-span-4">
+            <div className="w-80 flex-shrink-0">
               <div className="bg-gray-50 p-3 rounded">
                 <h3 className="font-semibold mb-2">Quick Actions</h3>
                 <div className="space-y-2 text-sm">
@@ -489,7 +640,6 @@ export default function Trips(){
                   <button type="button" onClick={()=> { const p = visible[0]; if(p){ handleReject(p.id, 'AutoApprover', 'Bulk reject'); alert('Rejected first visible request'); } else alert('No visible trip'); }} className="w-full px-3 py-2 bg-red-50 text-red-600 rounded border">Reject first</button>
                   <button type="button" onClick={()=> { const stats = trips.reduce((acc,t)=> { acc[t.status] = (acc[t.status]||0)+1; return acc; }, {}); alert('Counts: '+ JSON.stringify(stats)); }} className="w-full px-3 py-2 elevated">Stats</button>
                 </div>
-
                 <div className="mt-4 text-xs text-gray-500">Filters are applied to the list. Use Details to manage a request.</div>
               </div>
 
@@ -521,7 +671,160 @@ export default function Trips(){
           <RiskModal analysis={pendingAnalysis} onConfirm={confirmPendingTrip} onCancel={cancelPendingTrip} onRequestApproval={requestApprovalForPending} />
         )}
 
-        { selected && <TripDetails trip={selected} onClose={()=> setSelected(null)} /> }
+            { selected && <TripDetails trip={selected} onClose={()=> setSelected(null)} /> }
+            { showComparison && <TripComparison trips={compareTrips} onClose={() => setShowComparison(false)} onClear={() => setCompareTrips([])} /> }
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+// Calendar View Component
+function CalendarView({ events, onEventClick }) {
+  const [currentMonth, setCurrentMonth] = useState(new Date());
+  
+  const getDaysInMonth = (date) => {
+    const year = date.getFullYear();
+    const month = date.getMonth();
+    const firstDay = new Date(year, month, 1);
+    const lastDay = new Date(year, month + 1, 0);
+    const daysInMonth = lastDay.getDate();
+    const startingDayOfWeek = firstDay.getDay();
+    
+    const days = [];
+    for (let i = 0; i < startingDayOfWeek; i++) {
+      days.push(null);
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      days.push(day);
+    }
+    return days;
+  };
+  
+  const getEventsForDay = (day) => {
+    if (!day) return [];
+    const dateStr = `${currentMonth.getFullYear()}-${String(currentMonth.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return events.filter(event => event.start === dateStr || event.end === dateStr);
+  };
+  
+  const days = getDaysInMonth(currentMonth);
+  const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  
+  return (
+    <div className="elevated p-4">
+      <div className="flex items-center justify-between mb-4">
+        <button onClick={() => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1))} className="px-3 py-1 border rounded">‹</button>
+        <h3 className="text-lg font-semibold">{monthNames[currentMonth.getMonth()]} {currentMonth.getFullYear()}</h3>
+        <button onClick={() => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1))} className="px-3 py-1 border rounded">›</button>
+      </div>
+      
+      <div className="grid grid-cols-7 gap-1 text-center text-sm">
+        {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (
+          <div key={day} className="font-semibold p-2 text-gray-500">{day}</div>
+        ))}
+        
+        {days.map((day, index) => {
+          const dayEvents = getEventsForDay(day);
+          return (
+            <div key={index} className={`min-h-[80px] p-1 border ${day ? 'bg-white hover:bg-gray-50' : 'bg-gray-100'}`}>
+              {day && (
+                <>
+                  <div className="text-sm font-medium">{day}</div>
+                  <div className="space-y-1">
+                    {dayEvents.slice(0, 2).map(event => (
+                      <div key={event.id} onClick={() => onEventClick(event.id)} className={`text-xs p-1 rounded cursor-pointer truncate ${
+                        event.status === 'approved' ? 'bg-green-100 text-green-800' :
+                        event.status === 'pending' ? 'bg-yellow-100 text-yellow-800' :
+                        event.status === 'rejected' ? 'bg-red-100 text-red-800' :
+                        'bg-blue-100 text-blue-800'
+                      }`}>
+                        {event.title}
+                      </div>
+                    ))}
+                    {dayEvents.length > 2 && (
+                      <div className="text-xs text-gray-500">+{dayEvents.length - 2} more</div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// Trip Comparison Component
+function TripComparison({ trips, onClose, onClear }) {
+  if (trips.length === 0) {
+    return (
+      <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40">
+        <div className="elevated p-6 w-96">
+          <h3 className="font-semibold mb-4">Trip Comparison</h3>
+          <p className="text-gray-500 mb-4">No trips selected for comparison. Click "Compare" on trips to add them here.</p>
+          <button onClick={onClose} className="px-3 py-2 border rounded">Close</button>
+        </div>
+      </div>
+    );
+  }
+  
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+      <div className="elevated w-full max-w-4xl p-6">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="font-semibold text-lg">Trip Comparison</h3>
+          <div className="flex gap-2">
+            <button onClick={onClear} className="px-3 py-2 border rounded">Clear All</button>
+            <button onClick={onClose} className="px-3 py-2 border rounded">Close</button>
+          </div>
+        </div>
+        
+        <div className="grid grid-cols-3 gap-4">
+          {trips.map(trip => (
+            <div key={trip.id} className="border rounded p-4">
+              <h4 className="font-semibold">{trip.destination}</h4>
+              <div className="mt-2 space-y-2 text-sm">
+                <div><span className="font-medium">Requester:</span> {trip.requester}</div>
+                <div><span className="font-medium">Department:</span> {trip.department}</div>
+                <div><span className="font-medium">Dates:</span> {trip.start} → {trip.end}</div>
+                <div><span className="font-medium">Cost:</span> ${trip.costEstimate}</div>
+                <div><span className="font-medium">Risk:</span> 
+                  <span className={`ml-1 px-2 py-0.5 rounded text-xs ${
+                    trip.riskLevel === 'High' ? 'bg-red-100 text-red-700' :
+                    trip.riskLevel === 'Medium' ? 'bg-yellow-100 text-yellow-700' :
+                    'bg-green-100 text-green-700'
+                  }`}>{trip.riskLevel}</span>
+                </div>
+                <div><span className="font-medium">Status:</span> 
+                  <span className={`ml-1 px-2 py-0.5 rounded text-xs ${
+                    trip.status === 'pending' ? 'bg-yellow-100 text-yellow-800' :
+                    trip.status === 'approved' ? 'bg-green-100 text-green-800' :
+                    trip.status === 'rejected' ? 'bg-red-100 text-red-800' :
+                    'bg-blue-100 text-blue-800'
+                  }`}>{trip.status}</span>
+                </div>
+                <div><span className="font-medium">Purpose:</span> {trip.purpose}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+        
+        <div className="mt-6 p-4 bg-gray-50 rounded">
+          <h4 className="font-semibold mb-2">Comparison Summary</h4>
+          <div className="grid grid-cols-3 gap-4 text-sm">
+            <div>
+              <span className="font-medium">Total Cost:</span> ${trips.reduce((sum, trip) => sum + (trip.costEstimate || 0), 0).toLocaleString()}
+            </div>
+            <div>
+              <span className="font-medium">Avg Cost:</span> ${Math.round(trips.reduce((sum, trip) => sum + (trip.costEstimate || 0), 0) / trips.length).toLocaleString()}
+            </div>
+            <div>
+              <span className="font-medium">High Risk:</span> {trips.filter(t => t.riskLevel === 'High').length} trips
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );

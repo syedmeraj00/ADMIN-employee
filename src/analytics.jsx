@@ -1,140 +1,60 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import { useMemo, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
-import CorporateDonut from './components/CorporateDonut';
 import TimeSeriesChart from './components/TimeSeriesChart';
 import TripDetailModal from './components/TripDetailModal';
-
-// Utilities
-function csvDownload(filename, rows) {
-  const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
-  const blob = new Blob([csv], { type: 'text/csv' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a'); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
-}
-function jsonDownload(filename, obj){
-  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a'); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
-}
-
-// Mock data (same as before)
-const MOCK_TRIPS = [
-  { id: 't1', employee: 'Alice', dept: 'Sales', region: 'EMEA', destination: 'London', spend: 3200, date: '2025-09-10', status: 'Approved' },
-  { id: 't2', employee: 'Bob', dept: 'Engineering', region: 'APAC', destination: 'Tokyo', spend: 4200, date: '2025-09-14', status: 'Pending' },
-  { id: 't3', employee: 'Alice', dept: 'Sales', region: 'EMEA', destination: 'Paris', spend: 1200, date: '2025-08-04', status: 'Completed' },
-  { id: 't4', employee: 'Carlos', dept: 'Finance', region: 'AMER', destination: 'New York', spend: 5400, date: '2025-07-22', status: 'Approved' },
-  { id: 't5', employee: 'Dee', dept: 'Engineering', region: 'APAC', destination: 'Seoul', spend: 900, date: '2025-09-02', status: 'Approved' },
-];
-const MOCK_EXPENSES = [
-  { id:'e1', tripId:'t1', category: 'Airline', vendor: 'Airways', amount: 1200 },
-  { id:'e2', tripId:'t1', category: 'Hotel', vendor: 'Grand Inn', amount: 1500 },
-  { id:'e3', tripId:'t2', category: 'Airline', vendor: 'NipponAir', amount: 2200 },
-  { id:'e4', tripId:'t4', category: 'Hotel', vendor: 'NY Suites', amount: 3000 },
-  { id:'e5', tripId:'t5', category: 'Car', vendor: 'RentMe', amount: 200 },
-];
-const MOCK_INCIDENTS = [
-  { id:'i1', date:'2025-09-11', tripId:'t1', severity: 'Low', note: 'Missed connection, rebooked' },
-  { id:'i2', date:'2025-09-14', tripId:'t2', severity: 'High', note: 'Medical evacuation' },
-];
-
-const COLORS = ['#7c3aed', '#06b6d4', '#f59e0b', '#ef4444', '#10b981'];
-
-function fmtMoney(n){ return `$${Number(n||0).toLocaleString()}` }
+import Sidebar from './components/Sidebar';
+import AnalyticsFilters from './components/analytics/AnalyticsFilters';
+import KPICards from './components/analytics/KPICards';
+import ChartsGrid from './components/analytics/ChartsGrid';
+import TripsTable from './components/analytics/TripsTable';
+import FilterChips from './components/analytics/FilterChips';
+import { useAnalyticsData, useAnalyticsFilters, useAnalyticsMetrics } from './hooks/useAnalyticsData';
+import { csvDownload, jsonDownload, fmtMoney, COLORS, createTableData } from './utils/analyticsUtils';
+import { useAuth } from './hooks/useAuth';
+import { PERMISSIONS } from './utils/rolePermissions';
 
 export default function Analytics(){
   const navigate = useNavigate();
+  const { role, checkPermission } = useAuth();
   const [collapsedSections, setCollapsedSections] = useState({});
   const [announce, setAnnounce] = useState('');
-  const [trips] = useState(MOCK_TRIPS);
-  const [expenses, setExpenses] = useState(() => {
-    try{ const raw = localStorage.getItem('td_expenses'); if(raw) return JSON.parse(raw); }catch{}; return MOCK_EXPENSES;
-  });
-
-  // keep expenses in sync with localStorage (simple polling + storage event)
-  useEffect(()=>{
-    function onStorage(e){ if(e.key === 'td_expenses'){ try{ setExpenses(JSON.parse(e.newValue || '[]')); }catch{} } }
-    window.addEventListener('storage', onStorage);
-    const t = setInterval(()=>{
-      try{ const raw = localStorage.getItem('td_expenses'); if(raw){ const parsed = JSON.parse(raw); if(JSON.stringify(parsed) !== JSON.stringify(expenses)) setExpenses(parsed); } }catch(e){}
-    }, 1200);
-    return () => { window.removeEventListener('storage', onStorage); clearInterval(t); }
-  }, [expenses]);
-  const [incidents] = useState(MOCK_INCIDENTS);
-
-  // UI state
-  const [deptFilter, setDeptFilter] = useState('All');
-  const [regionFilter, setRegionFilter] = useState('All');
-  const [q, setQ] = useState('');
-  const [startDate, setStartDate] = useState('2025-07-01');
-  const [endDate, setEndDate] = useState('2025-12-31');
-  const [selectedSlice, setSelectedSlice] = useState(null);
   const [sortKey, setSortKey] = useState('date');
   const [sortDir, setSortDir] = useState('desc');
-
-  const departments = useMemo(()=>['All', ...Array.from(new Set(trips.map(t=>t.dept)))], [trips]);
-  const regions = useMemo(()=>['All', ...Array.from(new Set(trips.map(t=>t.region)))], [trips]);
-
-  const filteredTrips = useMemo(()=> trips.filter(t => {
-    if(deptFilter !== 'All' && t.dept !== deptFilter) return false;
-    if(regionFilter !== 'All' && t.region !== regionFilter) return false;
-    if(q && !(t.employee.toLowerCase().includes(q.toLowerCase()) || t.destination.toLowerCase().includes(q.toLowerCase()))) return false;
-    if(startDate && t.date < startDate) return false;
-    if(endDate && t.date > endDate) return false;
-    if(selectedSlice && t.destination !== selectedSlice) return false;
-    return true;
-  }), [trips, deptFilter, regionFilter, q, startDate, endDate, selectedSlice]);
-
-  // Frequency by employee
-  const freqByEmployee = useMemo(()=>{
-    const map = {};
-    filteredTrips.forEach(t => map[t.employee] = (map[t.employee]||0)+1);
-    return Object.entries(map).map(([k,v])=>({ name:k, trips:v }));
-  }, [filteredTrips]);
-
-  // Spend by category
-  const spendByCategory = useMemo(()=>{
-    const map = {};
-    (expenses||[]).forEach(e => { const cat = e.category || 'Other'; map[cat] = (map[cat]||0) + (Number(e.amount)||0); });
-    return Object.entries(map).map(([k,v])=>({ name:k, value:v }));
-  }, [expenses]);
-
-  // KPI quick cards for Airfare, Hotel, Car
-  const kpiAir = useMemo(()=> (expenses||[]).filter(e=>/air|flight|airline/i.test(e.category)).reduce((s,e)=>s+(Number(e.amount)||0),0), [expenses]);
-  const kpiHotel = useMemo(()=> (expenses||[]).filter(e=>/hotel/i.test(e.category)).reduce((s,e)=>s+(Number(e.amount)||0),0), [expenses]);
-  const kpiCar = useMemo(()=> (expenses||[]).filter(e=>/car|taxi|uber|rent/i.test(e.category)).reduce((s,e)=>s+(Number(e.amount)||0),0), [expenses]);
-
-  const compliance = useMemo(()=>{
-    const approved = trips.filter(t=>t.status==='Approved').length;
-    const pending = trips.filter(t=>t.status==='Pending').length;
-    const completed = trips.filter(t=>t.status==='Completed').length;
-    return [ { name:'Approved', value:approved }, { name:'Pending', value:pending }, { name:'Completed', value:completed } ];
-  }, [trips]);
-
-  const co2ByDestination = useMemo(()=>{
-    const map = {};
-    trips.forEach(t => map[t.destination] = (map[t.destination]||0) + Math.round(t.spend/100));
-    return Object.entries(map).map(([k,v])=>({ name:k, value:v }));
-  }, [trips]);
-
-  // Table data + sort
-  const tableData = useMemo(()=>{
-    const arr = filteredTrips.map(t=>({ id:t.id, date:t.date, employee:t.employee, dept:t.dept, dest:t.destination, spend:t.spend, status:t.status }));
-    arr.sort((a,b)=>{
-      const mul = sortDir === 'asc' ? 1 : -1;
-      if(sortKey === 'spend') return (a.spend - b.spend) * mul;
-      if(sortKey === 'employee') return a.employee.localeCompare(b.employee) * mul;
-      return (a.date.localeCompare(b.date)) * mul;
-    });
-    return arr;
-  }, [filteredTrips, sortKey, sortDir]);
-
   const [activeTrip, setActiveTrip] = useState(null);
 
-  function toggleSort(k){ if(sortKey === k) setSortDir(d => d === 'asc' ? 'desc' : 'asc'); else { setSortKey(k); setSortDir('desc'); } }
+  const { trips, expenses, incidents } = useAnalyticsData();
+  const { filters, filteredTrips, departments, regions, selectedSlice, setters } = useAnalyticsFilters(trips);
+  const { freqByEmployee, spendByCategory, compliance, co2ByDestination, timeSeriesData } = useAnalyticsMetrics(trips, expenses, filteredTrips);
+
+  const tableData = useMemo(() => createTableData(filteredTrips, sortKey, sortDir), [filteredTrips, sortKey, sortDir]);
+
+  const toggleSort = useCallback((k) => {
+    if(sortKey === k) setSortDir(d => d === 'asc' ? 'desc' : 'asc');
+    else { setSortKey(k); setSortDir('desc'); }
+  }, [sortKey]);
+
+  const handleFilterChange = useCallback((key, value) => {
+    if (key === 'clear') {
+      setters.setDeptFilter('All');
+      setters.setRegionFilter('All');
+      setters.setQ('');
+      setters.setSelectedSlice(null);
+    } else {
+      setters[`set${key.charAt(0).toUpperCase() + key.slice(1)}`]?.(value);
+    }
+  }, [setters]);
+
+  const handleClearAll = useCallback(() => {
+    setters.setDeptFilter('All');
+    setters.setRegionFilter('All');
+    setters.setQ('');
+    setters.setSelectedSlice(null);
+    setters.setStartDate('2025-07-01');
+    setters.setEndDate('2025-12-31');
+  }, [setters]);
 
   function downloadTripsCSV(){
-    const rows = [['id','employee','dept','region','destination','spend','date','status'], ...filteredTrips.map(t=>[t.id,t.employee,t.dept,t.region,t.destination,t.spend,t.date,t.status])];
+    const rows = [['id','dept','region','destination','spend','date','status'], ...filteredTrips.map(t=>[t.id,t.dept,t.region,t.destination,t.spend,t.date,t.status])];
     csvDownload('trips-filtered.csv', rows);
   }
   function downloadExpensesCSV(){
@@ -144,214 +64,90 @@ export default function Analytics(){
   function exportSnapshot(){ jsonDownload('analytics_snapshot.json', { trips, expenses, incidents, generatedAt: new Date().toISOString() }); }
 
   return (
-    <div className="min-h-screen app-root p-8 font-sans text-gray-800">
-      <div className="max-w-[1200px] mx-auto">
-        <header className="mb  -6 flex items-start justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-semibold">Analytics</h1>
-            <p className="text-sm text-gray-500 mt-1">Operational insights — trips, spend, compliance and risk incidents.</p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button type="button" aria-label="Export filtered trips as CSV" onClick={downloadTripsCSV} className="px-3 py-2 border rounded text-sm">Export trips</button>
-            <button type="button" aria-label="Export all expenses as CSV" onClick={downloadExpensesCSV} className="px-3 py-2 border rounded text-sm">Export expenses</button>
-            <button type="button" aria-label="Save analytics snapshot as JSON" onClick={exportSnapshot} className="px-3 py-2 bg-green-600 text-white rounded text-sm">Snapshot</button>
-            <button type="button" onClick={()=> navigate(-1)} className="px-3 py-2 border rounded text-sm">← Back</button>
+    <div className="min-h-screen app-root p-8 font-sans" style={{background: 'var(--bg)', color: 'var(--card-text)'}}>
+      <div className="flex gap-6 max-w-[1400px] mx-auto">
+        <Sidebar />
+        <main className={`dashboard-main flex-1 animate-slide-in`}>
+          <div className="max-w-[1160px] mx-auto elevated p-6 shadow-lg animate-fade-in">
+        <header className="mb-8 relative overflow-hidden rounded-3xl">
+          <div className="absolute inset-0 bg-gradient-to-r from-orange-600/10 via-amber-600/10 to-yellow-600/10" />
+          <div className="relative p-8 flex items-center justify-between">
+            <div className="space-y-3">
+              <h1 className="text-5xl font-bold bg-gradient-to-r from-orange-600 via-amber-600 to-yellow-600 bg-clip-text text-transparent">
+                Analytics Hub
+              </h1>
+              <p className="text-lg text-gray-600 dark:text-gray-300">Advanced insights, trends & operational intelligence</p>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-2xl p-2 border border-gray-200/50 dark:border-gray-700/50">
+                {checkPermission(PERMISSIONS.EXPORT_ANALYTICS) && (
+                  <>
+                    <button type="button" onClick={downloadTripsCSV} className="px-4 py-2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-xl hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                      📊 Export Trips
+                    </button>
+                    <button type="button" onClick={downloadExpensesCSV} className="px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-xl hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                      💰 Export Expenses
+                    </button>
+                    <button type="button" onClick={exportSnapshot} className="px-4 py-2 bg-gradient-to-r from-purple-500 to-pink-500 text-white rounded-xl hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                      📸 Snapshot
+                    </button>
+                  </>
+                )}
+                <button type="button" onClick={() => navigate(-1)} className="px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl hover:bg-gray-200 dark:hover:bg-gray-600 transition-all duration-300 text-sm font-medium">
+                  ← Back
+                </button>
+              </div>
+            </div>
           </div>
         </header>
 
-        {/* Active filters chips + live region for screen readers */}
-        <div className="max-w-[1200px] mx-auto mb-4">
-          <div className="flex items-center gap-2 flex-wrap">
-            { (q || deptFilter !== 'All' || regionFilter !== 'All' || selectedSlice || startDate || endDate) && (
-              <>
-                {q && <button type="button" onClick={() => { setQ(''); setAnnounce('Search cleared'); }} className="text-xs bg-gray-100 px-2 py-1 rounded">Search: {q} ✕</button>}
-                {deptFilter !== 'All' && <button type="button" onClick={() => { setDeptFilter('All'); setAnnounce('Department filter cleared'); }} className="text-xs bg-gray-100 px-2 py-1 rounded">Dept: {deptFilter} ✕</button>}
-                {regionFilter !== 'All' && <button type="button" onClick={() => { setRegionFilter('All'); setAnnounce('Region filter cleared'); }} className="text-xs bg-gray-100 px-2 py-1 rounded">Region: {regionFilter} ✕</button>}
-                {selectedSlice && <button type="button" onClick={() => { setSelectedSlice(null); setAnnounce('Donut selection cleared'); }} className="text-xs bg-gray-100 px-2 py-1 rounded">Filter: {selectedSlice} ✕</button>}
-                {(startDate || endDate) && <button type="button" onClick={() => { setStartDate('2025-07-01'); setEndDate('2025-12-31'); setAnnounce('Date range reset'); }} className="text-xs bg-gray-100 px-2 py-1 rounded">Date: {startDate} → {endDate} ✕</button>}
-                <button type="button" onClick={() => { setDeptFilter('All'); setRegionFilter('All'); setQ(''); setSelectedSlice(null); setStartDate('2025-07-01'); setEndDate('2025-12-31'); setAnnounce('All filters cleared'); }} className="text-xs bg-red-100 text-red-700 px-2 py-1 rounded">Clear all</button>
-              </>
-            )}
+            <div className="bg-gradient-to-br from-orange-50 to-amber-50 dark:from-orange-900/20 dark:to-amber-900/20 rounded-2xl p-6 backdrop-blur-sm border border-orange-200/50 dark:border-orange-700/50">
+              <div className="flex items-center gap-3 mb-6">
+                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center text-white text-xl">
+                  📊
+                </div>
+                <h2 className="text-2xl font-bold bg-gradient-to-r from-orange-600 to-amber-600 bg-clip-text text-transparent">Analytics Dashboard</h2>
+              </div>
+              
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="text-2xl">📈</span>
+                    <h3 className="font-semibold">Trip Analytics</h3>
+                  </div>
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Comprehensive trip data analysis and insights</p>
+                  <button type="button" onClick={downloadTripsCSV} className="w-full px-4 py-2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                    Export Trip Data
+                  </button>
+                </div>
+
+                <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="text-2xl">💰</span>
+                    <h3 className="font-semibold">Expense Analytics</h3>
+                  </div>
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Detailed expense analysis and budget tracking</p>
+                  <button type="button" onClick={downloadExpensesCSV} className="w-full px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                    Export Expenses
+                  </button>
+                </div>
+
+                <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="text-2xl">📸</span>
+                    <h3 className="font-semibold">Data Snapshot</h3>
+                  </div>
+                  <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Complete data export for backup and analysis</p>
+                  <button type="button" onClick={exportSnapshot} className="w-full px-4 py-2 bg-gradient-to-r from-purple-500 to-pink-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                    Create Snapshot
+                  </button>
+                </div>
+              </div>
+            </div>
+            {/* Trip detail modal (drilldown) */}
+            <TripDetailModal trip={activeTrip} expenses={expenses} onClose={() => setActiveTrip(null)} />
           </div>
-          <div aria-live="polite" className="sr-only">{announce}</div>
-        </div>
-
-        <section className="grid grid-cols-12 gap-6 mb-6">
-          <aside className="col-span-3 elevated p-4 space-y-4 sticky-card">
-            <div>
-              <label className="text-xs">Search (employee or destination)</label>
-              <input value={q} onChange={e=>setQ(e.target.value)} className="w-full mt-1 p-2 border rounded text-sm" placeholder="Search..." />
-            </div>
-
-            <div>
-              <label className="text-xs">Department</label>
-              <select value={deptFilter} onChange={e=> setDeptFilter(e.target.value)} className="w-full border p-2 rounded mt-1 text-sm">
-                {departments.map(d=> <option key={d} value={d}>{d}</option>)}
-              </select>
-            </div>
-
-            <div>
-              <label className="text-xs">Region</label>
-              <select value={regionFilter} onChange={e=> setRegionFilter(e.target.value)} className="w-full border p-2 rounded mt-1 text-sm">
-                {regions.map(r=> <option key={r} value={r}>{r}</option>)}
-              </select>
-            </div>
-
-            <div>
-              <label className="text-xs">Date range</label>
-              <div className="flex gap-2 mt-1">
-                <input type="date" value={startDate} onChange={e=>setStartDate(e.target.value)} className="w-1/2 p-2 border rounded text-sm" />
-                <input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)} className="w-1/2 p-2 border rounded text-sm" />
-              </div>
-            </div>
-
-            <div>
-              <button type="button" onClick={() => { setDeptFilter('All'); setRegionFilter('All'); setQ(''); setSelectedSlice(null); }} className="px-3 py-2 w-full border rounded text-sm">Clear filters</button>
-            </div>
-          </aside>
-
-          <main className="col-span-9">
-            <div className="grid grid-cols-3 gap-4 mb-4">
-              <div className="elevated p-0">
-                <div className="card-header p-4">
-                  <div className="card-title">Total Trips</div>
-                  <div className="card-actions">
-                    <button className="card-collapse" onClick={() => setCollapsedSections(s => ({ ...s, tripsKpi: !s.tripsKpi }))}>{collapsedSections.tripsKpi ? 'Expand' : 'Collapse'}</button>
-                  </div>
-                </div>
-                <div className={collapsedSections.tripsKpi ? 'card-body-collapsed' : 'p-4'}>
-                  <div className="text-2xl font-bold">{filteredTrips.length}</div>
-                </div>
-              </div>
-
-              <div className="elevated p-0">
-                <div className="card-header p-4">
-                  <div className="card-title">Total Spend (filtered)</div>
-                  <div className="card-actions">
-                    <button className="card-collapse" onClick={() => setCollapsedSections(s => ({ ...s, spendKpi: !s.spendKpi }))}>{collapsedSections.spendKpi ? 'Expand' : 'Collapse'}</button>
-                  </div>
-                </div>
-                <div className={collapsedSections.spendKpi ? 'card-body-collapsed' : 'p-4'}>
-                  <div className="text-2xl font-bold">{fmtMoney(filteredTrips.reduce((s,t)=>s+t.spend,0))}</div>
-                </div>
-              </div>
-
-              <div className="elevated p-0">
-                <div className="card-header p-4">
-                  <div className="card-title">Incidents</div>
-                  <div className="card-actions">
-                    <button className="card-collapse" onClick={() => setCollapsedSections(s => ({ ...s, incidentsKpi: !s.incidentsKpi }))}>{collapsedSections.incidentsKpi ? 'Expand' : 'Collapse'}</button>
-                  </div>
-                </div>
-                <div className={collapsedSections.incidentsKpi ? 'card-body-collapsed' : 'p-4'}>
-                  <div className="text-2xl font-bold">{incidents.length}</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div className="elevated p-4">
-                <h4 className="font-semibold mb-2">Travel frequency by employee</h4>
-                <div style={{ width: '100%', height: 260 }}>
-                  <ResponsiveContainer width="100%" height={260}>
-                    <BarChart data={freqByEmployee} margin={{ left: -20 }}>
-                      <XAxis dataKey="name" />
-                      <YAxis allowDecimals={false} />
-                      <Tooltip />
-                      <Bar dataKey="trips" fill="#7c3aed" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-
-              <div className="elevated p-4">
-                <h4 className="font-semibold mb-2">Spend breakdown</h4>
-                <div className="flex items-center justify-center" style={{height:260}}>
-                  <CorporateDonut data={spendByCategory} colors={COLORS} size={180} onSliceClick={(it)=>{ setSelectedSlice(it.name); }} />
-                </div>
-              </div>
-            </div>
-
-            {/* Time series spend chart */}
-            <div className="mt-4 elevated p-4">
-              <h4 className="font-semibold mb-2">Spend over time</h4>
-              <TimeSeriesChart data={useMemo(()=>{
-                // aggregate spend by month YYYY-MM
-                const map = {};
-                trips.forEach(t => {
-                  const key = t.date.slice(0,7);
-                  map[key] = (map[key]||0) + (t.spend||0);
-                });
-                return Object.entries(map).sort((a,b)=>a[0].localeCompare(b[0])).map(([k,v])=>({ x:k, y:v }));
-              }, [trips])} height={200} />
-            </div>
-
-            <div className="grid grid-cols-2 gap-4 mt-4">
-              <div className="elevated p-4">
-                <h4 className="font-semibold mb-2">Policy compliance</h4>
-                <div className="flex items-center justify-center" style={{height:180}}>
-                  <CorporateDonut data={compliance} colors={COLORS} size={150} />
-                </div>
-              </div>
-
-              <div className="elevated p-4">
-                <h4 className="font-semibold mb-2">ESG / CO₂ (estimate)</h4>
-                <div className="flex items-center justify-center" style={{height:180}}>
-                  <CorporateDonut data={co2ByDestination} colors={COLORS} size={150} onSliceClick={(it)=> setSelectedSlice(it.name)} />
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-6 elevated p-0">
-              <div className="card-header p-4">
-                <div className="card-title">Trips (table)</div>
-                <div className="card-actions">
-                  <div className="text-xs text-gray-500 mr-2">Sort:</div>
-                  <button type="button" className={`px-2 py-1 border rounded text-sm ${sortKey==='date'?'bg-gray-100':''}`} onClick={()=>toggleSort('date')}>Date</button>
-                  <button type="button" className={`px-2 py-1 border rounded text-sm ${sortKey==='employee'?'bg-gray-100':''}`} onClick={()=>toggleSort('employee')}>Employee</button>
-                  <button type="button" className={`px-2 py-1 border rounded text-sm ${sortKey==='spend'?'bg-gray-100':''}`} onClick={()=>toggleSort('spend')}>Spend</button>
-                  <button className="card-collapse" onClick={() => setCollapsedSections(s => ({ ...s, tripsTable: !s.tripsTable }))}>{collapsedSections.tripsTable ? 'Expand' : 'Collapse'}</button>
-                </div>
-              </div>
-
-              <div className={collapsedSections.tripsTable ? 'card-body-collapsed' : 'overflow-x-auto p-4'}>
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-left text-xs text-gray-500"><th>ID</th><th>Date</th><th>Employee</th><th>Dept</th><th>Destination</th><th>Spend</th><th>Status</th></tr>
-                  </thead>
-                  <tbody>
-                    {tableData.map(r => (
-                      <tr
-                        key={r.id}
-                        className="border-t hover:bg-gray-50 cursor-pointer"
-                        onClick={() => setActiveTrip(trips.find(t => t.id === r.id))}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            setActiveTrip(trips.find(t => t.id === r.id));
-                            e.preventDefault();
-                          }
-                        }}
-                      >
-                        <td className="py-2">{r.id}</td>
-                        <td>{r.date}</td>
-                        <td>{r.employee}</td>
-                        <td>{r.dept}</td>
-                        <td>{r.dest}</td>
-                        <td className="font-semibold">{fmtMoney(r.spend)}</td>
-                        <td>{r.status}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </main>
-        </section>
-        {/* Trip detail modal (drilldown) */}
-        <TripDetailModal trip={activeTrip} expenses={expenses} onClose={() => setActiveTrip(null)} />
+        </main>
       </div>
     </div>
   );

@@ -48,9 +48,14 @@ export default function CorporateDonut({ data = [], colors = [], size = 220, onS
   }, [mounted, total, prefersReduced]);
 
   function handleMouseMove(e, d, i) {
-    if (!wrapRef.current) return;
-    const rect = wrapRef.current.getBoundingClientRect();
-    setTooltip({ visible: true, x: e.clientX - rect.left + 12, y: e.clientY - rect.top + 12, text: `${d.name}: ${d.value} (${((d.value/total)*100).toFixed(1)}%)` });
+    try {
+      if (!wrapRef.current || !e) return;
+      const rect = wrapRef.current.getBoundingClientRect();
+      const percentage = total > 0 ? ((d.value/total)*100).toFixed(1) : '0.0';
+      setTooltip({ visible: true, x: e.clientX - rect.left + 12, y: e.clientY - rect.top + 12, text: `${d.name}: ${d.value} (${percentage}%)` });
+    } catch {
+      setTooltip({ visible: false, x: 0, y: 0, text: '' });
+    }
   }
   function handleMouseLeave() { setTooltip({ visible: false, x: 0, y: 0, text: '' }); setHoverIndex(null); }
 

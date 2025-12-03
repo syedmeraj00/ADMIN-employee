@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>localStorage Connection Test</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; }
+        .success { color: green; }
+        .error { color: red; }
+        .info { color: blue; }
+    </style>
+</head>
+<body>
+    <h1>Admin Employee Dashboard - Storage Test</h1>
+    <div id="results"></div>
+
+    <script>
+        const results = document.getElementById('results');
+        
+        function log(message, type = 'info') {
+            const div = document.createElement('div');
+            div.className = type;
+            div.textContent = message;
+            results.appendChild(div);
+        }
+
+        try {
+            log('Testing localStorage functionality...', 'info');
+            
+            // Test basic operations
+            localStorage.setItem('test-key', 'test-value');
+            log('✓ localStorage write successful', 'success');
+            
+            const value = localStorage.getItem('test-key');
+            if (value === 'test-value') {
+                log('✓ localStorage read successful', 'success');
+            } else {
+                log('✗ localStorage read failed', 'error');
+            }
+            
+            // Test JSON storage
+            const testData = { 
+                trips: [{ id: 1, employee: 'Test User', destination: 'Test City' }], 
+                expenses: [], 
+                timestamp: Date.now() 
+            };
+            localStorage.setItem('admin-employee-data', JSON.stringify(testData));
+            
+            const retrievedData = JSON.parse(localStorage.getItem('admin-employee-data'));
+            if (retrievedData && retrievedData.trips && retrievedData.trips.length > 0) {
+                log('✓ JSON data storage successful', 'success');
+            }
+            
+            // Check storage quota
+            const storageUsed = JSON.stringify(localStorage).length;
+            log(`Storage used: ${storageUsed} characters`, 'info');
+            
+            // Check existing app data
+            const existingKeys = Object.keys(localStorage).filter(key => 
+                key.includes('admin') || key.includes('trip') || key.includes('expense') || key.includes('employee')
+            );
+            
+            if (existingKeys.length > 0) {
+                log(`Found existing app data: ${existingKeys.join(', ')}`, 'info');
+            } else {
+                log('No existing app data found', 'info');
+            }
+            
+            // Cleanup test data
+            localStorage.removeItem('test-key');
+            localStorage.removeItem('admin-employee-data');
+            
+            log('✓ All localStorage tests passed - Ready for use!', 'success');
+            
+        } catch (error) {
+            log(`✗ localStorage test failed: ${error.message}`, 'error');
+        }
+    </script>
+</body>
+</html>

@@ -1,20 +1,26 @@
- import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 
-const DEFAULT = ['tripFrequency','topDestinations','riskFeed'];
+const DEFAULT_WIDGETS = ['tripFrequency','topDestinations','riskFeed'];
 
 export default function WidgetManager({ onChange, initial }){
   const [widgets, setWidgets] = useState(() => {
     try{
       const raw = localStorage.getItem('dashboard_widgets');
       if(raw) return JSON.parse(raw);
-    }catch{}
-    return initial || DEFAULT;
+    } catch (error) {
+      console.warn('Failed to load widget preferences:', error);
+    }
+    return initial || DEFAULT_WIDGETS;
   });
 
   useEffect(() => {
-    try{ localStorage.setItem('dashboard_widgets', JSON.stringify(widgets)); }catch{}
-    onChange && onChange(widgets);
-  }, [widgets]);
+    try { 
+      localStorage.setItem('dashboard_widgets', JSON.stringify(widgets)); 
+    } catch (error) {
+      console.warn('Failed to save widget preferences:', error);
+    }
+    onChange?.(widgets);
+  }, [widgets, onChange]);
 
   function toggle(id){
     setWidgets(w => w.includes(id) ? w.filter(x => x !== id) : [...w, id]);

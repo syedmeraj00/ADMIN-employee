@@ -1,0 +1,89 @@
+/* Optimized Theme Enhancements */
+
+/* Optional: Enhanced animations for dark theme */
+:root[data-theme='dark'] {
+  /* Subtle animated background for dark mode */
+  --bg: linear-gradient(-45deg, #0f0f23, #1a1a2e, #16213e, #0f172a);
+  --bg-size: 400% 400%;
+}
+
+/* Optional: Animated background (can be toggled) */
+.animated-bg {
+  background: var(--bg) !important;
+  background-size: var(--bg-size, 100% 100%) !important;
+  animation: gradientShift 20s ease infinite;
+}
+
+@keyframes gradientShift {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+/* Enhanced glass morphism for dark theme */
+:root[data-theme='dark'] .elevated {
+  background: rgba(30, 41, 59, 0.8);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(241, 245, 249, 0.1);
+}
+
+:root[data-theme='dark'] .sidebar {
+  background: rgba(15, 23, 42, 0.9);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(241, 245, 249, 0.1);
+}
+
+/* Enhanced profile panel for dark theme */
+:root[data-theme='dark'] .admin-profile {
+  background: rgba(30, 41, 59, 0.6);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(241, 245, 249, 0.1);
+}
+
+:root[data-theme='dark'] .profile-panel {
+  background: rgba(15, 23, 42, 0.8);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(241, 245, 249, 0.05);
+  border-top: none;
+}
+
+:root[data-theme='dark'] .profile-option {
+  background: rgba(30, 41, 59, 0.4);
+  border: 1px solid rgba(241, 245, 249, 0.1);
+  color: var(--card-text);
+}
+
+:root[data-theme='dark'] .profile-option:hover {
+  background: rgba(139, 92, 246, 0.2);
+  transform: translateX(2px);
+}
+
+:root[data-theme='dark'] .role-select {
+  background: rgba(30, 41, 59, 0.6);
+  border: 1px solid rgba(241, 245, 249, 0.1);
+  color: var(--card-text);
+}
+
+/* Smooth transitions for theme switching */
+.theme-transition {
+  transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+              color 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+              border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+              box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Performance optimizations */
+.elevated, .sidebar, .nav-button {
+  will-change: transform, box-shadow;
+}
+
+/* Accessibility improvements */
+@media (prefers-reduced-motion: reduce) {
+  .animated-bg {
+    animation: none !important;
+  }
+  
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

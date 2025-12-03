@@ -5,32 +5,34 @@ import GlobalMap from './components/GlobalMap';
 import RiskFeed from './components/RiskFeed';
 import WidgetManager from './components/WidgetManager';
 import CorporateDonut from './components/CorporateDonut';
+import apiService from './services/api.js';
+import kpiService from './services/kpi.js';
+import { useKpis } from './hooks/useKpis.js';
+import KpiCard from './components/KpiCard.jsx';
 
-// TravelDashboard.jsx - cleaned and fixed structure
+// TravelDashboard.jsx - with API and KPI connections
 
-const summary = {
-  airfare: 5863.52,
-  hotels: 5772.44,
-  cars: 2952.27,
-  total: 12586.21,
-  trips: 44,
-  travelers: 7,
-  destinations: 26,
-  avgPlanBook: '12h 21m',
-  avgApproval: 'N/A',
-};
+// Navigation Item Component
+function NavItem({ icon, label, active, onClick, collapsed, badge }) {
+  return (
+    <button 
+      className={`nav-item ${active ? 'active' : ''}`} 
+      onClick={onClick}
+      title={collapsed ? label : ''}
+    >
+      <span className="nav-item-icon">{icon}</span>
+      {!collapsed && (
+        <>
+          <span className="nav-item-label">{label}</span>
+          {badge && <span className="nav-item-badge">{badge}</span>}
+        </>
+      )}
+      {active && <div className="nav-item-indicator" />}
+    </button>
+  );
+}
 
-const reasonsData = [
-  { name: 'Client Visit', value: 35 },
-  { name: 'No Reason', value: 20 },
-  { name: 'Company office visit', value: 15 },
-  { name: 'Internal event', value: 8 },
-  { name: 'Conference', value: 7 },
-  { name: 'Deployment', value: 6 },
-  { name: 'Team bonding', value: 4 },
-  { name: 'Other', value: 3 },
-  { name: 'Professional', value: 2 },
-];
+const reasonsData = [];
 
 const COLORS = ['#2d0636', '#5a2d64', '#8a417f', '#b46ca6', '#c79ac1', '#e1cbe0', '#f3e9f4', '#efe6f0', '#efe9f7'];
 
@@ -41,6 +43,13 @@ export default function TravelDashboard() {
   const [expandedCard, setExpandedCard] = useState(null);
   const [chartCard, setChartCard] = useState(null);
   const [collapsedCards, setCollapsedCards] = useState({});
+  const [summary, setSummary] = useState({
+    airfare: 0, hotels: 0, cars: 0, total: 0,
+    trips: 0, travelers: 0, destinations: 0,
+    avgPlanBook: 'N/A', avgApproval: 'N/A'
+  });
+  const [tripFrequencyData, setTripFrequencyData] = useState([]);
+  const [topDestinationsData, setTopDestinationsData] = useState([]);
   const [visibleWidgets, setVisibleWidgets] = useState(() => {
     try{ const raw = localStorage.getItem('dashboard_widgets'); if(raw) return JSON.parse(raw); }catch{};
     return ['tripFrequency','topDestinations','riskFeed'];
@@ -53,7 +62,9 @@ export default function TravelDashboard() {
   const [roleLocal, setRoleLocal] = useState(() => localStorage.getItem('currentRole') || 'employee');
   const location = useLocation();
 
-  useEffect(()=>{
+  useEffect(() => {
+    loadDashboardData();
+    
     function onStorage(e){
       if(e.key === 'currentUser'){
         try{ setUser(JSON.parse(e.newValue)) }catch{ }
@@ -61,10 +72,39 @@ export default function TravelDashboard() {
       if(e.key === 'currentRole'){
         try{ setRoleLocal(e.newValue || 'employee') }catch{}
       }
+      if(e.key.includes('_data')){
+        loadDashboardData();
+      }
     }
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, []);
+
+  async function loadDashboardData() {
+    try {
+      const [kpis, analytics] = await Promise.all([
+        kpiService.getKpis(),
+        kpiService.getTravelAnalytics()
+      ]);
+      
+      setSummary({
+        airfare: kpis.airfare || 0,
+        hotels: kpis.hotels || 0,
+        cars: kpis.cars || 0,
+        total: kpis.totalSpend || 0,
+        trips: kpis.trips || 0,
+        travelers: kpis.travelers || 0,
+        destinations: kpis.destinations || 0,
+        avgPlanBook: kpis.avgPlanBook || 'N/A',
+        avgApproval: kpis.avgApproval || 'N/A'
+      });
+      
+      setTripFrequencyData(analytics.tripFrequency || []);
+      setTopDestinationsData(analytics.topDestinations || []);
+    } catch (error) {
+      console.error('Failed to load dashboard data:', error);
+    }
+  }
 
   useEffect(() => {
     function onClick(e){
@@ -84,10 +124,11 @@ export default function TravelDashboard() {
   function doLogout(){
     localStorage.removeItem('currentRole');
     localStorage.removeItem('currentUser');
+    localStorage.removeItem('isAuthenticated');
     setUser({ name: 'Guest', email: '' });
     setRoleLocal('employee');
     window.dispatchEvent(new Event('logout'));
-    igate('/');
+    navigate('/login');
   }
 
   function isActive(path) {
@@ -118,7 +159,7 @@ export default function TravelDashboard() {
   }, []);
 
   return (
-    <div className="min-h-screen app-root p-8 font-sans text-gray-800">
+    <div className="min-h-screen app-root p-8 font-sans animate-fade-in" style={{background: 'var(--bg)', color: 'var(--card-text)', overflow: 'hidden'}}>
       {chartCard && (
         <div className="fixed inset-0 z-40 flex items-center justify-center" role="dialog" aria-modal="true">
           <div className="fixed inset-0 bg-black/40" onClick={closeChartCard} />
@@ -145,236 +186,178 @@ export default function TravelDashboard() {
       )}
 
       <div className="flex gap-6 max-w-[1400px] mx-auto">
-        <aside className={`sidebar ${collapsed ? 'collapsed' : ''} sticky top-8 self-start`}>
-          <div className="admin-profile p-3 flex items-center justify-between" ref={profileRef}>
-            <div className="flex items-center gap-3">
-              <div className="rounded-full avatar-primary text-white w-10 h-10 flex items-center justify-center">{(user && user.name) ? user.name.charAt(0).toUpperCase() : 'A'}</div>
-              <div className="admin-info">
-                <div className="admin-name font-semibold" data-fullname={user?.name || 'Admin Name'}>{user?.name || 'Admin Name'}</div>
-                <div className="admin-role text-xs muted-text">Administrator</div>
+        <aside className={`enhanced-sidebar ${collapsed ? 'collapsed' : ''}`} style={{position: 'fixed', top: 0, left: 0, height: '100vh', overflowY: 'hidden'}}>
+          <div className="sidebar-header">
+            <div className="brand-section">
+              <div className="brand-logo">
+                <div className="logo-icon">🏢</div>
+                {!collapsed && <span className="brand-text">TravelAdmin</span>}
               </div>
+              <button type="button" className="collapse-btn" onClick={() => setCollapsed(s => !s)} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+                {collapsed ? '→' : '←'}
+              </button>
             </div>
-            <div style={{ position: 'relative' }}>
-              <button type="button" className="toggle-btn" aria-haspopup="true" aria-expanded={profileOpen} onClick={() => setProfileOpen((s) => !s)} aria-label="Open profile menu" title="Profile">⋯</button>
+          </div>
 
-              {profileOpen && (
-                <div className="profile-menu" role="menu" aria-label="Profile menu">
-                  <div className="profile-menu-header">
-                    {user?.avatar ? (
-                      <img src={user.avatar} alt={user.name || 'User avatar'} className="profile-avatar" />
-                    ) : (
-                      <div className="profile-avatar initials">{(user && user.name) ? user.name.charAt(0).toUpperCase() : 'A'}</div>
-                    )}
-                    <div style={{marginLeft:10}}>
-                      <div className="font-semibold" style={{color:'var(--card-text)'}}>{user?.name || 'Admin Name'}</div>
-                      <div className="text-xs text-muted">{user?.email || 'admin@example.com'}</div>
-                    </div>
-                  </div>
-
-                  <div className="profile-menu-divider" />
-
-                  <button type="button" className="profile-menu-item" onClick={() => { setProfileOpen(false); go('/policy'); }}>Profile</button>
-                  <button type="button" className="profile-menu-item" onClick={() => { setProfileOpen(false); go('/reports'); }}>Settings</button>
-                  <div className="profile-menu-divider" />
-                  <div className="profile-menu-item">
-                    <label className="text-xs text-muted" style={{display:'block', marginBottom:6}}>Switch role</label>
-                    <select value={roleLocal} onChange={e => updateRole(e.target.value)} className="px-2 py-1 border rounded">
-                      <option value="employee">Employee</option>
-                      <option value="manager">Manager</option>
-                      <option value="finance">Finance</option>
-                    </select>
-                  </div>
-                  <div className="profile-menu-divider" />
-                  <button type="button" className="profile-menu-item profile-logout" onClick={() => { doLogout(); }}>Logout</button>
+          <div className="profile-section">
+            <div className="profile-card" onClick={() => setProfileOpen(s => !s)}>
+              <div className="profile-avatar">
+                <span>{user?.name?.charAt(0).toUpperCase() || 'A'}</span>
+                <div className="status-indicator"></div>
+              </div>
+              {!collapsed && (
+                <div className="profile-info">
+                  <div className="profile-name">{user?.name || 'Admin User'}</div>
+                  <div className="profile-role">{roleLocal}</div>
                 </div>
               )}
+              {!collapsed && <div className="profile-arrow">{profileOpen ? '▲' : '▼'}</div>}
             </div>
+
+            {profileOpen && !collapsed && (
+              <div className="profile-dropdown">
+                <div className="profile-menu-item" onClick={() => { setProfileOpen(false); go('/profile'); }}>
+                  <span className="menu-icon">👤</span>
+                  <span>Profile</span>
+                </div>
+                <div className="profile-menu-item" onClick={() => { setProfileOpen(false); go('/settings'); }}>
+                  <span className="menu-icon">⚙️</span>
+                  <span>Settings</span>
+                </div>
+                <div className="role-selector">
+                  <label>Role:</label>
+                  <select value={roleLocal} onChange={e => updateRole(e.target.value)}>
+                    <option value="employee">Employee</option>
+                    <option value="manager">Manager</option>
+                    <option value="finance">Finance</option>
+                  </select>
+                </div>
+                <div className="profile-menu-item logout" onClick={doLogout}>
+                  <span className="menu-icon">🚪</span>
+                  <span>Logout</span>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="sidebar-top p-4 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="rounded-full bg-gray-900 text-white w-8 h-8 flex items-center justify-center">TD</div>
-              <div className="-label">Travel</div>
+          <nav className="sidebar-nav">
+            <div className="nav-section">
+              <div className="nav-section-title">{!collapsed && 'Main'}</div>
+              <NavItem icon="🏠" label="Dashboard" path="/" active={isActive('/')} onClick={() => go('/')} collapsed={collapsed} />
+              <NavItem icon="📊" label="Analytics" path="/analytics" active={isActive('/analytics')} onClick={() => go('/analytics')} collapsed={collapsed} />
             </div>
-            <button type="button" className="toggle-btn" onClick={() => setCollapsed((s) => !s)} aria-label="Toggle sidebar">☰</button>
-          </div>
-
-          <nav className="nav p-3">
-            <button title="Analytics" aria-current={isActive('/analytics') ? 'page' : undefined} className={`nav-button ${isActive('/analytics') ? 'nav-active' : ''}`} onClick={() => go('/analytics')} type="button">
-              <span className="nav-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M3 3v18h18" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M8 14V7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M12 14v-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M16 14v-2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-              <span className="nav-label">Analytics</span>
-            </button>
-
-            <button title="Dashboard" aria-current={isActive('/') ? 'page' : undefined} className={`nav-button ${isActive('/') ? 'nav-active' : ''}`} onClick={() => go('/')} type="button">
-              <span className="nav-icon" aria-hidden="true">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M3 11.5L12 4l9 7.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M5 21V12h14v9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-              <span className="nav-label">Dashboard</span>
-            </button>
-
-            <button title="Documents" aria-current={isActive('/documents') ? 'page' : undefined} className={`nav-button ${isActive('/documents') ? 'nav-active' : ''}`} onClick={() => go('/documents')} type="button">
-              <span className="nav-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M7 3h10v4H7z" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M5 7v10a2 2 0 002 2h10a2 2 0 002-2V7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-              <span className="nav-label">Documents</span>
-            </button>
-
-            <button title="Expense" aria-current={isActive('/expense') ? 'page' : undefined} className={`nav-button ${isActive('/expense') ? 'nav-active' : ''}`} onClick={() => go('/expense')} type="button">
-              <span className="nav-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M12 8v8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M8 12h8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M4 6h16v12H4z" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-              <span className="nav-label">Expense</span>
-            </button>
-
-            <button title="Policy" aria-current={isActive('/policy') ? 'page' : undefined} className={`nav-button ${isActive('/policy') ? 'nav-active' : ''}`} onClick={() => go('/policy', { state: { fromDashboard: true } }) } type="button">
-              <span className="nav-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M7 7h10v10H7z" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-              <span className="nav-label">Policy</span>
-            </button>
-
-            <button title="Risk" aria-current={isActive('/risk') ? 'page' : undefined} className={`nav-button ${isActive('/risk') ? 'nav-active' : ''}`} onClick={() => go('/risk')} type="button">
-              <span className="nav-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M12 2v6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M5 22h14" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M7 12l5-7 5 7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-              <span className="nav-label">Risk</span>
-            </button>
-
-            <button title="Trips" aria-current={isActive('/trips') ? 'page' : undefined} className={`nav-button ${isActive('/trips') ? 'nav-active' : ''}`} onClick={() => go('/trips')} type="button">
-              <span className="nav-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M3 7h18v10H3z" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M16 3v4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M8 3v4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-              <span className="nav-label">Trips</span>
-            </button>
+            
+            <div className="nav-section">
+              <div className="nav-section-title">{!collapsed && 'Travel'}</div>
+              <NavItem icon="✈️" label="Trips" path="/trips" active={isActive('/trips')} onClick={() => go('/trips')} collapsed={collapsed} />
+              <NavItem icon="💰" label="Expenses" path="/expense" active={isActive('/expense')} onClick={() => go('/expense')} collapsed={collapsed} />
+              <NavItem icon="📄" label="Documents" path="/documents" active={isActive('/documents')} onClick={() => go('/documents')} collapsed={collapsed} />
+            </div>
+            
+            <div className="nav-section">
+              <div className="nav-section-title">{!collapsed && 'Management'}</div>
+              <NavItem icon="📋" label="Policy" path="/policy" active={isActive('/policy')} onClick={() => go('/policy')} collapsed={collapsed} />
+              <NavItem icon="⚠️" label="Risk" path="/risk" active={isActive('/risk')} onClick={() => go('/risk')} collapsed={collapsed} />
+            </div>
           </nav>
+
         </aside>
 
-          <main className="flex-1">
-          <div className="max-w-[1160px] mx-auto elevated p-6 shadow-lg">
-            <header className="mb-6 flex items-center justify-between">
-              <div>
-                <h1 className="text-4xl font-serif text-slate-800">Travel dashboard </h1>
-              </div>
-              <div className="flex items-center gap-3">
-                <label className="text-sm text-muted">Theme</label>
-                <ThemeToggle />
+          <main className={`dashboard-main ${collapsed ? 'sidebar-collapsed' : ''} flex-1 animate-slide-in`} style={{marginLeft: '260px', height: '100vh', overflowY: 'auto'}}>
+          <div className="max-w-[1160px] mx-auto elevated p-6 shadow-lg animate-fade-in">
+            <header className="mb-8 relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-r from-purple-600/10 via-blue-600/10 to-indigo-600/10 rounded-2xl" />
+              <div className="relative p-8 flex items-center justify-between">
+                <div className="space-y-2">
+                  <h1 className="text-5xl font-bold bg-gradient-to-r from-purple-600 via-blue-600 to-indigo-600 bg-clip-text text-transparent">
+                    Travel Dashboard
+                  </h1>
+                  <p className="text-lg text-gray-600 dark:text-gray-300">Comprehensive travel management & analytics</p>
+                </div>
+                <div className="flex items-center gap-4">
+                  <div className="px-4 py-2 bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-full border border-gray-200/50 dark:border-gray-700/50">
+                    <ThemeToggle />
+                  </div>
+                </div>
               </div>
             </header>
 
-            {/* Top summary row (airfare + hotels + cars = total) */}
-            <section className="flex items-center gap-4 mb-6">
-              <div className="flex-1 elevated p-0">
-                <div className="card-header p-4">
-                  <div className="card-title">Airfare</div>
-                  <div className="card-actions">
-                    <button className="card-collapse" onClick={() => setCollapsedCards(s => ({ ...s, airfare: !s.airfare }))}>{collapsedCards.airfare ? 'Expand' : 'Collapse'}</button>
+            {/* Enhanced summary cards with glassmorphism */}
+            <section className="grid grid-cols-4 gap-6 mb-8">
+              <div className="group relative overflow-hidden rounded-2xl bg-gradient-to-br from-blue-500/10 to-cyan-500/10 backdrop-blur-sm border border-white/20 dark:border-gray-700/30 hover:scale-105 transition-all duration-300">
+                <div className="absolute inset-0 bg-gradient-to-br from-blue-500/5 to-cyan-500/5" />
+                <div className="relative p-6 text-center">
+                  <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-gradient-to-br from-blue-500 to-cyan-500 flex items-center justify-center text-2xl text-white shadow-lg">
+                    ✈️
                   </div>
-                </div>
-                <div className={collapsedCards.airfare ? 'card-body-collapsed' : 'p-5 flex flex-col items-center'}>
-                  <div className="rounded-full bg-slate-900 text-white w-12 h-12 flex items-center justify-center mb-3">✈️</div>
-                  <div className="text-2xl font-semibold">${summary.airfare.toLocaleString()}</div>
-                  <div className="text-sm muted-text mt-1">Total airfare</div>
+                  <div className="text-3xl font-bold bg-gradient-to-r from-blue-600 to-cyan-600 bg-clip-text text-transparent">
+                    ${summary.airfare.toLocaleString()}
+                  </div>
+                  <div className="text-sm text-gray-600 dark:text-gray-400 mt-2">Total Airfare</div>
                 </div>
               </div>
 
-              <div className="text-2xl text-slate-600 font-semibold">+</div>
-
-              <div className="flex-1 elevated p-0">
-                <div className="card-header p-4">
-                  <div className="card-title">Hotels</div>
-                  <div className="card-actions">
-                    <button className="card-collapse" onClick={() => setCollapsedCards(s => ({ ...s, hotels: !s.hotels }))}>{collapsedCards.hotels ? 'Expand' : 'Collapse'}</button>
+              <div className="group relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-500/10 to-teal-500/10 backdrop-blur-sm border border-white/20 dark:border-gray-700/30 hover:scale-105 transition-all duration-300">
+                <div className="absolute inset-0 bg-gradient-to-br from-emerald-500/5 to-teal-500/5" />
+                <div className="relative p-6 text-center">
+                  <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-gradient-to-br from-emerald-500 to-teal-500 flex items-center justify-center text-2xl text-white shadow-lg">
+                    🏨
                   </div>
-                </div>
-                <div className={collapsedCards.hotels ? 'card-body-collapsed' : 'p-5 flex flex-col items-center'}>
-                  <div className="rounded-full bg-slate-900 text-white w-12 h-12 flex items-center justify-center mb-3">🏨</div>
-                  <div className="text-2xl font-semibold">${summary.hotels.toLocaleString()}</div>
-                  <div className="text-sm muted-text mt-1">Total hotels</div>
+                  <div className="text-3xl font-bold bg-gradient-to-r from-emerald-600 to-teal-600 bg-clip-text text-transparent">
+                    ${summary.hotels.toLocaleString()}
+                  </div>
+                  <div className="text-sm text-gray-600 dark:text-gray-400 mt-2">Total Hotels</div>
                 </div>
               </div>
 
-              <div className="text-2xl text-slate-600 font-semibold">+</div>
-
-              <div className="flex-1 elevated p-0">
-                <div className="card-header p-4">
-                  <div className="card-title">Cars</div>
-                  <div className="card-actions">
-                    <button className="card-collapse" onClick={() => setCollapsedCards(s => ({ ...s, cars: !s.cars }))}>{collapsedCards.cars ? 'Expand' : 'Collapse'}</button>
+              <div className="group relative overflow-hidden rounded-2xl bg-gradient-to-br from-amber-500/10 to-orange-500/10 backdrop-blur-sm border border-white/20 dark:border-gray-700/30 hover:scale-105 transition-all duration-300">
+                <div className="absolute inset-0 bg-gradient-to-br from-amber-500/5 to-orange-500/5" />
+                <div className="relative p-6 text-center">
+                  <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-gradient-to-br from-amber-500 to-orange-500 flex items-center justify-center text-2xl text-white shadow-lg">
+                    🚗
                   </div>
-                </div>
-                <div className={collapsedCards.cars ? 'card-body-collapsed' : 'p-5 flex flex-col items-center'}>
-                  <div className="rounded-full bg-slate-900 text-white w-12 h-12 flex items-center justify-center mb-3">🚗</div>
-                  <div className="text-2xl font-semibold">${summary.cars.toLocaleString()}</div>
-                  <div className="text-sm muted-text mt-1">Total cars</div>
+                  <div className="text-3xl font-bold bg-gradient-to-r from-amber-600 to-orange-600 bg-clip-text text-transparent">
+                    ${summary.cars.toLocaleString()}
+                  </div>
+                  <div className="text-sm text-gray-600 dark:text-gray-400 mt-2">Total Cars</div>
                 </div>
               </div>
 
-              <div className="text-2xl text-slate-600 font-semibold">=</div>
-
-              <div className="flex-1 elevated p-0">
-                <div className="card-header p-4">
-                  <div className="card-title">Total spend</div>
-                  <div className="card-actions">
-                    <button className="card-collapse" onClick={() => setCollapsedCards(s => ({ ...s, totalSpend: !s.totalSpend }))}>{collapsedCards.totalSpend ? 'Expand' : 'Collapse'}</button>
+              <div className="group relative overflow-hidden rounded-2xl bg-gradient-to-br from-purple-500/10 to-pink-500/10 backdrop-blur-sm border border-white/20 dark:border-gray-700/30 hover:scale-105 transition-all duration-300">
+                <div className="absolute inset-0 bg-gradient-to-br from-purple-500/5 to-pink-500/5" />
+                <div className="relative p-6 text-center">
+                  <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center text-2xl text-white shadow-lg">
+                    💰
                   </div>
-                </div>
-                <div className={collapsedCards.totalSpend ? 'card-body-collapsed' : 'p-5 flex flex-col items-center'}>
-                  <div className="rounded-full bg-slate-900 text-white w-12 h-12 flex items-center justify-center mb-3">💰</div>
-                  <div className="text-2xl font-semibold">${summary.total.toLocaleString()}</div>
-                  <div className="text-sm muted-text mt-1">Total spend</div>
+                  <div className="text-3xl font-bold bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent">
+                    ${summary.total.toLocaleString()}
+                  </div>
+                  <div className="text-sm text-gray-600 dark:text-gray-400 mt-2">Total Spend</div>
                 </div>
               </div>
             </section>
 
             {/* KPI row */}
-            <section className="grid grid-cols-5 gap-4 mb-6">
-              <div className="col-span-1 elevated p-4 flex flex-col items-center">
-                <div className="text-2xl font-bold">{summary.trips}</div>
-                <div className="text-sm text-gray-500">Trips</div>
+            <section className="grid grid-cols-5 gap-4 mb-6 animate-slide-in">
+              <div style={{background: 'white', borderRadius: '20px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)', padding: '1.5rem', textAlign: 'center', transition: 'all 0.4s ease', cursor: 'pointer'}} onClick={() => go('/trips')}>
+                <div style={{fontSize: '2rem', fontWeight: '800', background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent'}}>{summary.trips}</div>
+                <div style={{color: '#6b7280', fontSize: '0.875rem', marginTop: '0.5rem'}}>Trips</div>
               </div>
-              <div className="col-span-1 elevated p-4 flex flex-col items-center">
-                <div className="text-2xl font-bold">{summary.travelers}</div>
-                <div className="text-sm text-gray-500">Travelers</div>
+              <div style={{background: 'white', borderRadius: '20px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)', padding: '1.5rem', textAlign: 'center'}}>
+                <div style={{fontSize: '2rem', fontWeight: '800', background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent'}}>{summary.travelers}</div>
+                <div style={{color: '#6b7280', fontSize: '0.875rem', marginTop: '0.5rem'}}>Travelers</div>
               </div>
-              <div className="col-span-1 elevated p-4 flex flex-col items-center">
-                <div className="text-2xl font-bold">{summary.destinations}</div>
-                <div className="text-sm text-gray-500">Destinations</div>
+              <div style={{background: 'white', borderRadius: '20px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)', padding: '1.5rem', textAlign: 'center'}}>
+                <div style={{fontSize: '2rem', fontWeight: '800', background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent'}}>{summary.destinations}</div>
+                <div style={{color: '#6b7280', fontSize: '0.875rem', marginTop: '0.5rem'}}>Destinations</div>
               </div>
-              <div className="col-span-1 elevated p-4 flex flex-col items-center">
-                <div className="text-2xl font-bold">{summary.avgPlanBook}</div>
-                <div className="text-sm text-gray-500">Avg. plan - book</div>
+              <div style={{background: 'white', borderRadius: '20px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)', padding: '1.5rem', textAlign: 'center'}}>
+                <div style={{fontSize: '2rem', fontWeight: '800', background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent'}}>{summary.avgPlanBook}</div>
+                <div style={{color: '#6b7280', fontSize: '0.875rem', marginTop: '0.5rem'}}>Avg. plan - book</div>
               </div>
-              <div className="col-span-1 elevated p-4 flex flex-col items-center">
-                <div className="text-2xl font-bold">{summary.avgApproval}</div>
-                <div className="text-sm text-gray-500">Avg. time do approval</div>
+              <div style={{background: 'white', borderRadius: '20px', boxShadow: '0 4px 12px rgba(0,0,0,0.08)', padding: '1.5rem', textAlign: 'center'}}>
+                <div style={{fontSize: '2rem', fontWeight: '800', background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent'}}>{summary.avgApproval}</div>
+                <div style={{color: '#6b7280', fontSize: '0.875rem', marginTop: '0.5rem'}}>Avg. time to approval</div>
               </div>
             </section>
 
@@ -471,7 +454,7 @@ export default function TravelDashboard() {
                     {visibleWidgets.includes('tripFrequency') && (
                       <>
                         <h3 className="font-semibold text-lg mb-2">Trip Frequency (last 6 months)</h3>
-                        <TripFrequencyBarChart />
+                        <TripFrequencyBarChart data={tripFrequencyData} />
                       </>
                     )}
                   </div>
@@ -480,7 +463,7 @@ export default function TravelDashboard() {
                     {visibleWidgets.includes('topDestinations') && (
                       <>
                         <h3 className="font-semibold text-lg mb-2">Top Destinations</h3>
-                        <TopDestinationsChart data={[{label:'London', value:32},{label:'New York', value:28},{label:'Tokyo', value:24},{label:'Paris', value:19},{label:'Sydney', value:15}]} />
+                        <TopDestinationsChart data={topDestinationsData} />
                       </>
                     )}
                   </div>
@@ -518,16 +501,8 @@ export default function TravelDashboard() {
 }
 
 // Trip Frequency Bar Chart Component
-function TripFrequencyBarChart() {
-  const data = [
-    { month: 'Apr', count: 12 },
-    { month: 'May', count: 18 },
-    { month: 'Jun', count: 22 },
-    { month: 'Jul', count: 15 },
-    { month: 'Aug', count: 27 },
-    { month: 'Sep', count: 19 },
-  ];
-  const max = Math.max(...data.map(d => d.count));
+function TripFrequencyBarChart({ data = [] }) {
+  const max = Math.max(...data.map(d => d.count), 1);
   return (
     <div className="flex items-end gap-3 h-32 w-full">
       {data.map((d) => (

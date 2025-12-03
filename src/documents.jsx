@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import DocSearch from './components/DocSearch';
 import DocGroup from './components/DocGroup';
 import DocPreview from './components/DocPreview';
+import Sidebar from './components/Sidebar';
+import ApiService from './services/api';
 
 function uid(prefix='d'){ return `${prefix}_${Date.now()}_${Math.floor(Math.random()*9000+1000)}` }
 function readLS(key, fallback){ try{ const r = localStorage.getItem(key); return r ? JSON.parse(r) : fallback; }catch{ return fallback; } }
@@ -14,8 +16,22 @@ export default function Documents(){
   const [collapsedPanels, setCollapsedPanels] = useState({});
   const [employees, setEmployees] = useState(()=> readLS('td_employees', [{ id:'e1', name:'Alice' }, { id:'e2', name:'Bob' }]));
   const [trips, setTrips] = useState(()=> readLS('td_trips_v2', []));
-  const [docs, setDocs] = useState(()=> readLS('td_docs_v1', []));
-  const [policies, setPolicies] = useState(()=> readLS('td_doc_policies', { /* destinationName: [ 'passport','vaccine' ] */ }));
+  const [docs, setDocs] = useState([]);
+  const [policies, setPolicies] = useState({});
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    loadDocuments();
+  }, []);
+
+  async function loadDocuments() {
+    try {
+      const documents = await ApiService.getDocuments();
+      setDocs(documents);
+    } catch (error) {
+      console.error('Failed to load documents:', error);
+    }
+  }
   const [selectedEmployee, setSelectedEmployee] = useState(employees[0]?.id || '');
   const [selectedTrip, setSelectedTrip] = useState('');
   const [reminders, setReminders] = useState(()=> readLS('td_doc_reminders', []));
@@ -36,26 +52,31 @@ export default function Documents(){
   useEffect(()=> writeLS('td_doc_reminders', reminders), [reminders]);
 
   // Upload file and store as base64 dataURL (suitable for small files/demo)
-  function handleFileUpload(file, meta){
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result;
-      const d = {
-        id: uid('doc'),
-        employeeId: meta.employeeId,
-        tripId: meta.tripId || null,
-        type: meta.type || 'other',
-        filename: file.name,
-        dataUrl,
-        uploadedAt: new Date().toISOString(),
-        expiry: meta.expiry || null,
-        signed: false,
-        verified: false,
-        notes: meta.notes || ''
+  async function handleFileUpload(file, meta){
+    setLoading(true);
+    try {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = reader.result;
+        const d = {
+          id: uid('doc'),
+          employee_id: meta.employeeId,
+          trip_id: meta.tripId || null,
+          type: meta.type || 'other',
+          filename: file.name,
+          data_url: dataUrl,
+          expiry: meta.expiry || null,
+          notes: meta.notes || ''
+        };
+        await ApiService.createDocument(d);
+        loadDocuments();
       };
-      setDocs(s => [d, ...s]);
-    };
-    reader.readAsDataURL(file);
+      reader.readAsDataURL(file);
+    } catch (error) {
+      alert('Upload failed: ' + error.message);
+    } finally {
+      setLoading(false);
+    }
   }
 
   function downloadDoc(doc){
@@ -97,7 +118,16 @@ export default function Documents(){
   function attachDocToTrip(docId, tripId){ setDocs(s => s.map(d => d.id === docId ? ({ ...d, tripId }) : d)); }
 
   // add simple policy (destination -> required doc types)
-  function addPolicy(dest, types){ setPolicies(p => ({ ...p, [dest]: types })); }
+  async function addPolicy(dest, types){ 
+    try {
+      const newPolicies = { ...policies, [dest]: types };
+      setPolicies(newPolicies);
+      // In a real app, you'd save this to the backend
+      localStorage.setItem('td_doc_policies', JSON.stringify(newPolicies));
+    } catch (error) {
+      alert('Failed to save policy: ' + error.message);
+    }
+  }
 
   // group documents by type for UI sections
   const docGroupsByType = useMemo(() => {
@@ -138,23 +168,32 @@ export default function Documents(){
   async function downloadAllInGroup(type){ const items = filteredGroups[type] || []; for(const d of items){ downloadDoc(d); await new Promise(r=>setTimeout(r,120)); } }
 
   return (
-    <div className="min-h-screen app-root p-8 font-sans text-gray-800">
+    <div className="min-h-screen app-root p-8 font-sans" style={{background: 'var(--bg)', color: 'var(--card-text)'}}>
       <div className="flex gap-6 max-w-[1400px] mx-auto">
-        <main className="flex-1">
-          <div className="max-w-[1160px] mx-auto elevated p-6 shadow-lg">
-              <div className="card-header mb-4">
-                <div className="card-title">
-                  <h1 className="text-2xl font-semibold">Document & Compliance</h1>
-                  <div className="card-subtitle">Store passports, visas, vaccine certs, insurance & validate per policy</div>
+        <Sidebar />
+        <main className={`dashboard-main flex-1 animate-slide-in`}>
+          <div className="max-w-[1160px] mx-auto elevated p-6 shadow-lg animate-fade-in">
+            <header className="mb-8 relative overflow-hidden rounded-3xl">
+              <div className="absolute inset-0 bg-gradient-to-r from-orange-600/10 via-amber-600/10 to-yellow-600/10" />
+              <div className="relative p-8 flex items-center justify-between">
+                <div className="space-y-3">
+                  <h1 className="text-5xl font-bold bg-gradient-to-r from-orange-600 via-amber-600 to-yellow-600 bg-clip-text text-transparent">
+                    Document Hub
+                  </h1>
+                  <p className="text-lg text-gray-600 dark:text-gray-300">Secure document management & compliance validation</p>
                 </div>
-                <div className="card-actions">
-                  <button type="button" onClick={()=> navigate(-1)} className="back-btn px-3 py-2 border rounded text-sm">← Back</button>
-                  <button className="card-collapse" onClick={() => setCollapsedPanels(s => ({ ...s, main: !s.main }))}>{collapsedPanels.main ? 'Expand' : 'Collapse'}</button>
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2 bg-white/80 dark:bg-gray-800/80 backdrop-blur-sm rounded-2xl p-2 border border-gray-200/50 dark:border-gray-700/50">
+                    <button type="button" onClick={()=> navigate(-1)} className="px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl hover:bg-gray-200 dark:hover:bg-gray-600 transition-all duration-300 text-sm font-medium">
+                      ← Back
+                    </button>
+                  </div>
                 </div>
               </div>
+            </header>
 
-            <div className="grid grid-cols-12 gap-6 items-start">
-              <aside className="col-span-3 elevated p-3 self-start">
+            <div className="flex gap-6 items-start">
+              <aside className="w-64 flex-shrink-0 elevated p-3 self-start">
           <div className="card-header">
             <div className="card-title">Employees</div>
             <div className="card-actions"><button className="card-collapse" onClick={() => setCollapsedPanels(s => ({ ...s, employees: !s.employees }))}>{collapsedPanels.employees ? 'Expand' : 'Collapse'}</button></div>
@@ -178,7 +217,7 @@ export default function Documents(){
           </div>
         </aside>
 
-  <section className="col-span-6 elevated p-4 self-start">
+  <section className="flex-1 elevated p-4 self-start">
           <div className="card-header">
             <div className="card-title">Documents</div>
             <div className="card-actions"><button className="card-collapse" onClick={() => setCollapsedPanels(s => ({ ...s, documents: !s.documents }))}>{collapsedPanels.documents ? 'Expand' : 'Collapse'}</button></div>
@@ -196,23 +235,45 @@ export default function Documents(){
                   {(() => { const empDocs = docs.filter(d=> d.employeeId===selectedEmployee); const counts = empDocs.reduce((acc,d)=> { acc[d.type] = (acc[d.type]||0)+1; return acc; }, {}); return Object.entries(counts).length===0 ? <div className="text-xs text-muted">No documents uploaded</div> : Object.entries(counts).map(([t,c]) => <div key={t} className="px-2 py-1 text-xs rounded bg-gray-100">{t}: {c}</div>); })()}
                 </div>
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <div className="flex gap-2">
-                  <input type="file" id="docfile" className="border p-2 rounded" onChange={(e)=>{ const f = e.target.files && e.target.files[0]; if(!f) return; handleFileUpload(f, { employeeId: selectedEmployee, type: uploadType || 'other', expiry: uploadExpiry || null, notes: uploadNotes || '' }); e.target.value = null; setUploadNotes(''); setUploadExpiry(''); }} />
-                  <select value={uploadType} onChange={e=> setUploadType(e.target.value)} className="border p-2 rounded">
-                    <option value="passport">Passport</option>
-                    <option value="visa">Visa</option>
-                    <option value="vaccine">Vaccine</option>
-                    <option value="insurance">Insurance</option>
-                    <option value="other">Other</option>
-                  </select>
+              <div className="bg-gradient-to-br from-orange-50 to-amber-50 dark:from-orange-900/20 dark:to-amber-900/20 rounded-2xl p-6 backdrop-blur-sm border border-orange-200/50 dark:border-orange-700/50 mb-6">
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-orange-500 to-amber-500 flex items-center justify-center text-white text-xl">
+                    📄
+                  </div>
+                  <h2 className="text-2xl font-bold bg-gradient-to-r from-orange-600 to-amber-600 bg-clip-text text-transparent">Document Management</h2>
                 </div>
-                <div className="flex gap-2">
-                  <input placeholder="Expiry (YYYY-MM-DD)" value={uploadExpiry} onChange={e=> setUploadExpiry(e.target.value)} className="border p-2 rounded" />
-                  <input placeholder="Notes" value={uploadNotes} onChange={e=> setUploadNotes(e.target.value)} className="border p-2 rounded" />
-                </div>
-                <div>
-                  <button type="button" className="px-3 py-2 border rounded" onClick={()=>{ const dest = prompt('Destination name to require docs for (e.g., India)'); if(!dest) return; const types = prompt('Required types (comma separated, e.g., passport,visa)'); addPolicy(dest, (types||'').split(',').map(s=>s.trim()).filter(Boolean)); alert('Policy saved'); }}>Add policy</button>
+                
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                    <div className="flex items-center gap-3 mb-3">
+                      <span className="text-2xl">⬆️</span>
+                      <h3 className="font-semibold">Upload Documents</h3>
+                    </div>
+                    <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Upload and manage travel documents securely</p>
+                    <input type="file" id="docfile" className="w-full px-4 py-2 bg-gradient-to-r from-blue-500 to-cyan-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium" onChange={(e)=>{ const f = e.target.files && e.target.files[0]; if(!f) return; handleFileUpload(f, { employeeId: selectedEmployee, type: uploadType || 'other', expiry: uploadExpiry || null, notes: uploadNotes || '' }); e.target.value = null; setUploadNotes(''); setUploadExpiry(''); }} />
+                  </div>
+
+                  <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                    <div className="flex items-center gap-3 mb-3">
+                      <span className="text-2xl">📝</span>
+                      <h3 className="font-semibold">Policy Rules</h3>
+                    </div>
+                    <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Configure document requirements by destination</p>
+                    <button type="button" onClick={()=>{ const dest = prompt('Destination name to require docs for (e.g., India)'); if(!dest) return; const types = prompt('Required types (comma separated, e.g., passport,visa)'); addPolicy(dest, (types||'').split(',').map(s=>s.trim()).filter(Boolean)); alert('Policy saved'); }} className="w-full px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                      Add Policy Rule
+                    </button>
+                  </div>
+
+                  <div className="bg-white/60 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200/50 dark:border-gray-600/50 hover:bg-white/80 dark:hover:bg-gray-800/80 transition-all duration-300">
+                    <div className="flex items-center gap-3 mb-3">
+                      <span className="text-2xl">📊</span>
+                      <h3 className="font-semibold">Document Reports</h3>
+                    </div>
+                    <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">Generate compliance and expiry reports</p>
+                    <button type="button" className="w-full px-4 py-2 bg-gradient-to-r from-purple-500 to-pink-500 text-white rounded-lg hover:shadow-lg transition-all duration-300 text-sm font-medium">
+                      Generate Report
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -227,7 +288,7 @@ export default function Documents(){
           </div>
   </section>
 
-  <aside className="col-span-3 elevated p-3 self-start">
+  <aside className="w-64 flex-shrink-0 elevated p-3 self-start">
           <div className="card-header">
             <div className="card-title">Trips & Validation</div>
             <div className="card-actions"><button className="card-collapse" onClick={() => setCollapsedPanels(s => ({ ...s, tripsPanel: !s.tripsPanel }))}>{collapsedPanels.tripsPanel ? 'Expand' : 'Collapse'}</button></div>
